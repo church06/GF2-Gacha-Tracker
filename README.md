@@ -19,6 +19,7 @@
 | 從遊戲日誌匯入 | 給 Sunborn 海外服等會把抽卡網址與授權寫進 `Player.log` 的伺服器使用：先在遊戲中打開「採購 → 記錄」，再按此鈕。不登入、不會擠掉遊戲（**測試中**） |
 | 信箱驗證碼登入 | 備用方式。注意：同一信箱的 Google 登入與信箱登入可能是**不同帳號**，請用與遊戲內相同的登入方式 |
 | 免安裝 | 打包為單一可攜式 exe |
+| Android 版 | 同一套介面與資料處理，在手機／平板上使用（APK 安裝）；登入方式與電腦版相同 |
 
 ## 安全設計
 
@@ -36,6 +37,13 @@
 - 使用第三方工具可能違反遊戲使用者協議，請自行評估；請低頻使用。
 - exe 未做數位簽章，Windows 可能提示「已保護你的電腦」，點「更多資訊 → 仍要執行」。
 
+## Android 版
+
+- 從 Releases 下載 `.apk`，在手機上開啟安裝（需允許「安裝未知來源應用程式」）。
+- 抽卡授權以 Android Keystore 加密保存；不支援「從遊戲日誌匯入」。
+- 登入頁與遊戲內相同（HaoPlay 官方頁面），登入後網頁登入狀態會被清除，不會保留 Google 登入。
+- 之後的更新必須用同一把簽章金鑰才能覆蓋安裝；若提示簽章不符，請先解除安裝舊版。
+
 ## 開發與打包
 
 ```
@@ -44,7 +52,16 @@ npm test
 npx electron-builder --win portable --x64
 ```
 
-產物在 `dist\`。主要改動：`main.js`、`preload.js`、`src/oneclick-auth.js`、`src/login-preload.js`、`src/renderer.js`、`src/index.html`、`src/style.css`；完整差異可用 `git diff v2.5..HEAD` 查看。
+產物在 `dist\`。
+
+Android（需 Node.js、Android SDK、JDK 17+）：
+
+```
+cd android
+gradlew assembleRelease
+```
+
+建置時會自動執行 `node android-host/build.mjs`：把桌面版的介面複製到 `android/app/src/main/assets`，並把 `main.js`／`preload.js` 連同 `android-host/` 的替身層打包成 `android-host.js`。簽章設定讀取儲存庫外的 `../../signing/keystore.properties`（或 `-Pgf2.keystoreProps=路徑`）；沒有時只能建置 debug 版。主要改動：`main.js`、`preload.js`、`src/oneclick-auth.js`、`src/login-preload.js`、`src/renderer.js`、`src/index.html`、`src/style.css`；完整差異可用 `git diff v2.5..HEAD` 查看。
 
 ---
 
