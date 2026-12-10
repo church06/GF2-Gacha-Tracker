@@ -2,6 +2,12 @@
 
 > 本專案修改自 [shrsheng/GF2-Gacha-Tracker](https://github.com/shrsheng/GF2-Gacha-Tracker) v2.5（MIT），在原版的統計介面上加入「程式內登入」，不需要手動抓包、貼上 gachaUrl 與 Authorization。與原作者、遊戲發行商（HaoPlay / 散爆 / Sunborn）及開發商（MICA Team）均無從屬關係。原版說明見下方「原版說明」。
 
+## 致謝
+
+感謝 **[shrsheng（LiaoSAM）](https://github.com/shrsheng)** 開發並開源 [GF2 Gacha Tracker](https://github.com/shrsheng/GF2-Gacha-Tracker)。本專案的統計總覽、招募分析、人形與軍備、卡池圖鑑、同步機制與資料表，全部來自原作者的成果；這裡只在其基礎上加入程式內登入與選服。若覺得好用，也請到原專案給原作者一顆 Star。
+
+也感謝 [Nicr0n/GF2-Gacha-Tracker-JP](https://github.com/Nicr0n/GF2-Gacha-Tracker-JP) 整理的日服登入流程文件，本專案的信箱驗證碼登入即參考其說明實作。
+
 ## 與原版的差異
 
 | 功能 | 說明 |
