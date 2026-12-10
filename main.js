@@ -1185,15 +1185,40 @@ ipcMain.handle("email-login-verify", async (event, code, expected) => {
 // ---------- 一鍵版：官方登入視窗（Google / Apple / 信箱，與遊戲內登入相同） ----------
 let officialLoginWin = null;
 const LOGIN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36";
+const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+// 登入流程中允許「頁面導覽 / 新視窗」前往的網域（子資源不受此限）：發行商 SDK 與 Google / Apple / Facebook 身分提供者
+const LOGIN_NAV_DOMAINS = ["17996cdn.net", "17996cdn.com", "17995cdn.com", "17996api.net", "17996api.com", "haoplay.com", "weplaysoft.com",
+  "google.com", "gstatic.com", "googleusercontent.com", "googleapis.com", "youtube.com", "apple.com", "cdn-apple.com", "facebook.com", "fbcdn.net"];
+function isAllowedLoginNavigation(raw) {
+  let url; try { url = new URL(raw); } catch (_) { return false; }
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (/(^|\.)google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host)) return true;   // Google 各國網域（登入時同步 Cookie 用）
+  return LOGIN_NAV_DOMAINS.some(domain => host === domain || host.endsWith("." + domain));
+}
+function isOfficialBridgeUrl(raw) {
+  try { const u = new URL(raw), o = new URL(oneclick.OFFICIAL_LOGIN_URL); return u.origin === o.origin && u.pathname === o.pathname; }
+  catch (_) { return false; }
+}
+function lockDownLoginContents(contents, onBlocked) {
+  const guard = (e, url) => { if (!isAllowedLoginNavigation(url)) { e.preventDefault(); onBlocked(url); } };
+  contents.on("will-navigate", guard);
+  contents.on("will-redirect", guard);
+  contents.on("will-frame-navigate", e => { if (!isAllowedLoginNavigation(e.url)) { e.preventDefault(); onBlocked(e.url); } });
+}
 ipcMain.handle("official-login-start", (event, expected) => {
   assertAppSender(event);
   ensureDataFile();
   if (officialLoginWin && !officialLoginWin.isDestroyed()) { officialLoginWin.focus(); throw new Error("登入視窗已開啟"); }
   const accountId = getActiveAccount().id;
   const generation = loginGeneration;
-  const partition = "gf2-official-login";   // 不加 persist: 前綴 → 只存在記憶體，不落盤
+  // 每次登入使用全新的記憶體 session（不加 persist: 前綴 → 不落盤），互不干擾
+  const partition = `gf2-official-login-${crypto.randomUUID()}`;
   const ses = session.fromPartition(partition);
   ses.setUserAgent(LOGIN_UA);
+  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.on("will-download", e => e.preventDefault());
   return new Promise((resolve, reject) => {
     const win = new BrowserWindow({
       width: 520, height: 760, title: "官方登入", autoHideMenuBar: true,
@@ -1201,47 +1226,64 @@ ipcMain.handle("official-login-start", (event, expected) => {
       webPreferences: { partition, preload: path.join(__dirname, "src", "login-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false }
     });
     officialLoginWin = win;
-    let settled = false;
-    const cleanup = () => {
+    let state = "waiting";   // waiting → exchanging → done
+    let blockedHost = "";
+    const onBlocked = url => { try { blockedHost = new URL(url).hostname; } catch (_) { blockedHost = "未知網址"; } };
+    const timer = setTimeout(() => finish(new Error("登入逾時（10 分鐘），請重新登入")), LOGIN_TIMEOUT_MS);
+    const cancelled = () => state === "done" || generation !== loginGeneration || getActiveAccount().id !== accountId;
+    const finish = (error, value) => {
+      if (state === "done") return;
+      state = "done";
+      clearTimeout(timer);
       ipcMain.removeListener("official-login-ready", onReady);
       ipcMain.removeListener("official-login-result", onResult);
-      ses.clearStorageData().catch(() => {});
-      ses.clearCache().catch(() => {});
-    };
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (!win.isDestroyed()) win.close();
-      if (error) reject(error); else resolve(value);
+      for (const child of win.isDestroyed() ? [] : win.getChildWindows()) if (!child.isDestroyed()) child.destroy();
+      if (!win.isDestroyed()) win.destroy();
+      if (officialLoginWin === win) officialLoginWin = null;
+      // 清除完成後才回報結果，避免殘留；失敗也不影響結果
+      Promise.allSettled([ses.clearStorageData(), ses.clearCache(), ses.clearAuthCache()]).then(() => {
+        if (error) reject(error); else resolve(value);
+      });
     };
     const fromLoginPage = e => !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame &&
-      String(e.senderFrame.url).startsWith(oneclick.OFFICIAL_LOGIN_URL);
+      isOfficialBridgeUrl(e.senderFrame.url);
     const onReady = e => {
       if (!fromLoginPage(e)) return;
       setTimeout(() => { if (!win.isDestroyed()) win.webContents.executeJavaScript("PnJS.signIn()", true).catch(() => {}); }, 800);
     };
     const onResult = async (e, raw) => {
-      if (!fromLoginPage(e)) return;
+      if (!fromLoginPage(e) || state !== "waiting") return;   // 只處理第一個結果
+      state = "exchanging";
       try {
+        if (typeof raw !== "string" || raw.length > 64 * 1024) throw new Error("登入結果格式不正確");
         let account; try { account = JSON.parse(raw); } catch (_) { throw new Error("登入結果格式不正確"); }
         const jwt = oneclick.findPassportJwt(account);
         if (!jwt) throw new Error("登入結果中找不到通行證憑證");
         const config = await oneclick.exchangeJwt(jwt);
-        if (generation !== loginGeneration || getActiveAccount().id !== accountId) throw new Error("登入期間帳號已切換或憑證已清除，請重新登入");
+        // 換票期間若已關窗 / 逾時 / 切換帳號 / 清除登入，一律作廢，不寫入
+        if (cancelled()) throw new Error("登入已取消");
         saveConfig(config, expected);
         finish(null, tokenVault.status(accountId));
       } catch (error) { finish(error); }
     };
     ipcMain.on("official-login-ready", onReady);
     ipcMain.on("official-login-result", onResult);
-    win.on("closed", () => { officialLoginWin = null; finish(new Error("已關閉登入視窗")); });
-    // Google / Apple 登入會開新視窗：只允許 https，與登入頁共用同一個記憶體 session
-    win.webContents.setWindowOpenHandler(({url}) => /^https:\/\//i.test(url)
-      ? {action: "allow", overrideBrowserWindowOptions: {width: 520, height: 720, parent: win, autoHideMenuBar: true,
-          webPreferences: {partition, contextIsolation: true, sandbox: true, nodeIntegration: false}}}
-      : {action: "deny"});
-    win.webContents.on("will-navigate", (e, url) => { if (!/^https:\/\//i.test(url)) e.preventDefault(); });
+    win.on("closed", () => {
+      if (officialLoginWin === win) officialLoginWin = null;
+      finish(new Error(blockedHost ? `已關閉登入視窗（曾阻擋前往 ${blockedHost}）` : "已關閉登入視窗"));
+    });
+    lockDownLoginContents(win.webContents, onBlocked);
+    // Google / Apple 登入會開新視窗：只允許白名單網域，沿用同一個記憶體 session，不載入 preload
+    const openHandler = ({url}) => {
+      if (!isAllowedLoginNavigation(url)) { onBlocked(url); return {action: "deny"}; }
+      return {action: "allow", overrideBrowserWindowOptions: {width: 520, height: 720, parent: win, autoHideMenuBar: true,
+        webPreferences: {partition, contextIsolation: true, sandbox: true, nodeIntegration: false}}};
+    };
+    win.webContents.setWindowOpenHandler(openHandler);
+    win.webContents.on("did-create-window", child => {
+      lockDownLoginContents(child.webContents, onBlocked);
+      child.webContents.setWindowOpenHandler(openHandler);
+    });
     win.loadURL(oneclick.OFFICIAL_LOGIN_URL).catch(error => finish(new Error(`無法開啟官方登入頁（${error.code || "網路錯誤"}）`)));
   });
 });

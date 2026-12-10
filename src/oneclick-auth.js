@@ -78,21 +78,20 @@ async function exchangeJwt(jwt) {
 }
 
 // The SDK hands over an account object; find the passport jwt in it without assuming the field name.
+// Only the known callback fields are checked, at most two levels deep (e.g. {jwt} or {profile:{token}}).
 function findPassportJwt(account) {
-  const seen = new Set();
-  const walk = value => {
-    if (typeof value === "string") {
-      const parts = value.split(".");
-      if (parts.length === 3) { try { const p = jwtPayload(value); if (p && p.uid !== undefined) return value; } catch (_) {} }
-      return null;
-    }
-    if (!value || typeof value !== "object" || seen.has(value)) return null;
-    seen.add(value);
-    for (const key of ["jwt", "token", "access_token"]) { const hit = walk(value[key]); if (hit) return hit; }
-    for (const child of Object.values(value)) { const hit = walk(child); if (hit) return hit; }
-    return null;
+  const KEYS = ["jwt", "token", "access_token"];
+  const asJwt = value => {
+    if (typeof value !== "string" || value.length > 8192 || value.split(".").length !== 3) return null;
+    try { const p = jwtPayload(value); return p && p.uid !== undefined && p.uid !== null && p.uid !== "" ? value : null; } catch (_) { return null; }
   };
-  return walk(account);
+  if (!account || typeof account !== "object") return null;
+  for (const key of KEYS) { const hit = asJwt(account[key]); if (hit) return hit; }
+  for (const child of Object.values(account)) {
+    if (!child || typeof child !== "object" || Array.isArray(child)) continue;
+    for (const key of KEYS) { const hit = asJwt(child[key]); if (hit) return hit; }
+  }
+  return null;
 }
 
 const OFFICIAL_LOGIN_URL = "https://platform.17996cdn.net/assets/html/pages/pn_unity_sdk_bridge.html";
