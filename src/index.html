@@ -117,9 +117,24 @@
       </div>
 
       <section id="syncSettingPanel" class="sync-panel hidden">
-        <input id="gachaUrlInput" type="text" aria-label="抽卡紀錄網址" placeholder="抽卡紀錄網址（gachaUrl）">
-        <input id="accessTokenInput" type="password" aria-label="同步授權憑證" placeholder="Authorization / AccessToken">
-        <button id="saveSyncConfigBtn" class="primary-btn">儲存設定</button>
+        <div class="oneclick-row">
+          <strong class="oneclick-title">信箱登入（日服）</strong>
+          <input id="loginEmailInput" type="email" autocomplete="email" aria-label="遊戲登入信箱" placeholder="遊戲登入用的信箱">
+          <button id="sendLoginCodeBtn" class="secondary-btn" type="button">發送驗證碼</button>
+          <input id="loginCodeInput" type="text" inputmode="numeric" autocomplete="one-time-code" aria-label="驗證碼" placeholder="驗證碼">
+          <button id="emailLoginBtn" class="primary-btn" type="button">登入並更新資料</button>
+        </div>
+        <div class="oneclick-row oneclick-sub">
+          <span id="loginStatusText">尚未登入</span>
+          <label class="oneclick-remember"><input id="rememberLoginInput" type="checkbox" checked> 記住登入（Windows 加密保存，最長 7 天）</label>
+          <button id="clearLoginBtn" class="secondary-btn" type="button">清除登入憑證</button>
+          <button id="toggleManualConfigBtn" class="secondary-btn" type="button">手動填入</button>
+        </div>
+        <div id="manualConfigRow" class="oneclick-row hidden">
+          <input id="gachaUrlInput" type="text" aria-label="抽卡紀錄網址" placeholder="抽卡紀錄網址（gachaUrl）">
+          <input id="accessTokenInput" type="password" aria-label="同步授權憑證" placeholder="Authorization / AccessToken">
+          <button id="saveSyncConfigBtn" class="primary-btn">儲存設定</button>
+        </div>
       </section>
       <div class="sync-message-row"><span id="syncStatus">尚未同步</span></div>
       <div id="syncProgress" class="sync-progress hidden" role="status" aria-live="polite">

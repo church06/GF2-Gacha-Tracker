@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, safeStorage } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -7,6 +7,9 @@ const poolResolver = require("./src/pool-resolver");
 const poolCatalog = require("./src/pool-catalog");
 const {calendarFile, validateCatalogData} = require("./src/catalog-data-format");
 const syncService = require("./src/sync-service");
+const oneclick = require("./src/oneclick-auth");
+let tokenVault;
+let emailLogin;
 let activeSync = null;
 let pendingIdentityConfirmation = null;
 let activeCatalogUpdate=false;
@@ -47,6 +50,8 @@ function initDataPaths() {
   userOutfitPoolMapFile = path.join(dataDir, "outfitPoolMap.json");
   userPoolMapFile = path.join(dataDir, "poolMap.generated.json");
   dataUpdateStateFile = path.join(dataDir, "data-update-state.json");
+  tokenVault = new oneclick.TokenVault(path.join(dataDir, "session.bin"), safeStorage);
+  emailLogin = new oneclick.EmailLogin(path.join(dataDir, "device.json"));
 
 
 }
@@ -76,8 +81,36 @@ function ensureDataFile() {
       ? store.accounts.find(item => item.id === store.activeAccountId) || store.accounts[0]
       : null;
     try {writeLegacyCompatibilityFiles(account);} catch(error){console.warn("舊版相容檔更新失敗",error.code||"IO");}
+    scrubPlaintextCopies();
     legacyMirrorInitialized = true;
   }
+}
+
+// 一鍵版：啟動時清掉備份、鏡像與中斷寫入留下的明文憑證（憑證先移入加密保管庫，抽卡紀錄不動）
+function scrubPlaintextCopies() {
+  const failures = [];
+  for (const name of fs.readdirSync(dataDir)) {
+    if (!/^(accounts|config|gacha)\.json(\..+)?$/.test(name) || name === "accounts.json") continue;
+    const file = path.join(dataDir, name);
+    try {
+      if (name.endsWith(".tmp")) { fs.rmSync(file, {force: true}); continue; }
+      const data = readJsonFile(file, null);
+      if (!data || typeof data !== "object") continue;
+      let changed = false;
+      if (Array.isArray(data.accounts)) {
+        for (const account of data.accounts) {
+          const token = account?.config?.accessToken;
+          if (!token) continue;
+          if (typeof account.id === "string" && !tokenVault.get(account.id)) tokenVault.set(account.id, token);
+          account.config.accessToken = ""; changed = true;
+        }
+      }
+      if (typeof data.accessToken === "string" && data.accessToken) { data.accessToken = ""; changed = true; }
+      if (changed) writeJsonAtomic(file, data);
+    } catch (error) { failures.push(`${name}（${error.code || error.message}）`); }
+  }
+  if (failures.length) dialog.showMessageBox({type: "warning", title: "憑證清理未完成",
+    message: "以下檔案可能仍含明文登入憑證，請關閉程式後手動刪除：", detail: failures.join(String.fromCharCode(10))}).catch(() => {});
 }
 
 function makeAccountKey(server, uid) {
@@ -88,7 +121,7 @@ function ensureAccountStore() {
   if (fs.existsSync(accountsFile)) return;
   if (fs.existsSync(accountsFile + ".bak")) {
     const restored = validateAccountStore(readJsonFile(accountsFile + ".bak", null));
-    writeJsonAtomic(accountsFile, restored);
+    writeJsonAtomic(accountsFile, oneclick.stripTokens(restored));
     return;
   }
   const legacyData = readJsonFile(dataFile, { records: [] });
@@ -103,7 +136,9 @@ function ensureAccountStore() {
     config: legacyConfig || { gachaUrl: "", accessToken: "" },
     createdAt: new Date().toISOString()
   };
-  writeJsonAtomic(accountsFile, {version:1,activeAccountId:account.id,accounts:[account]});
+  const initial={version:1,activeAccountId:account.id,accounts:[account]};
+  tokenVault.syncFromAccounts(initial.accounts);
+  writeJsonAtomic(accountsFile, oneclick.stripTokens(initial));
 }
 
 function writeFileAtomic(filePath, content) {
@@ -137,8 +172,17 @@ function validateAccountStore(store) {
 }
 
 function readAccountStore() {
-  try {return validateAccountStore(readJsonFile(accountsFile,null));}
+  let store;
+  try {store=validateAccountStore(readJsonFile(accountsFile,null));}
   catch (_) {throw new Error("無法讀取帳號資料。請保留 accounts.json 與 accounts.json.bak，避免覆蓋原始紀錄。");}
+  // 舊版留下的明文憑證：移入加密保管庫後從檔案中抹除
+  const plaintext=store.accounts.filter(account=>account.config?.accessToken);
+  if (plaintext.length) {
+    for (const account of plaintext) if (!tokenVault.get(account.id)) tokenVault.set(account.id,account.config.accessToken);
+    writeJsonAtomic(accountsFile,oneclick.stripTokens(store));
+  }
+  for (const account of store.accounts) account.config={...(account.config||{gachaUrl:""}),accessToken:tokenVault.get(account.id)};
+  return store;
 }
 
 function loadAccountStore() {
@@ -159,13 +203,14 @@ function saveAccountStore(store) {
       ...account,config:{gachaUrl:"",accessToken:""}
     }))});
   }
-  writeJsonAtomic(accountsFile,store);
+  tokenVault.syncFromAccounts(store.accounts);
+  writeJsonAtomic(accountsFile,oneclick.stripTokens(store));
 }
 
 function writeLegacyCompatibilityFiles(account) {
   if (!account || !dataFile || !configFile) return;
   writeJsonAtomic(dataFile,{version:1,records:account.records});
-  writeJsonAtomic(configFile,account.config || {gachaUrl:"",accessToken:""});
+  writeJsonAtomic(configFile,{gachaUrl:account.config?.gachaUrl||"",accessToken:""});
 }
 
 function saveAccountStoreAndMirror(store) {
@@ -361,7 +406,8 @@ async function refreshPoolCalendar() {
   if (!file || compareCatalogVersions(manifest.version, current.version) !== 1) return {changed: false};
   const url = new URL(file.url || calendarFile, manifest.baseUrl || new URL(".", dataUpdateManifestUrl));
   if (url.protocol !== "https:") throw new Error("時程更新網址必須使用 HTTPS");
-  const response = await fetch(url.href, {cache: "no-store", signal: AbortSignal.timeout(15_000)});
+  if (url.hostname !== "raw.githubusercontent.com") throw new Error("時程更新來源不是 GitHub，已拒絕");
+  const response = await fetch(url.href, {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000)});
   if (!response.ok) throw new Error(`下載卡池時程失敗（HTTP ${response.status}）`);
   const buffer = Buffer.from(await response.arrayBuffer());
   if (buffer.length > 2 * 1024 * 1024 || crypto.createHash("sha256").update(buffer).digest("hex") !== String(file.sha256 || "").toLowerCase()) {
@@ -463,8 +509,11 @@ function saveConfig(config, expected) {
   let syncUrl;
   try {syncUrl = new URL(nextConfig.gachaUrl);} catch (_) {throw new Error("同步網址格式錯誤");}
   if (syncUrl.protocol !== "https:") throw new Error("同步網址必須使用 HTTPS");
+  if (!oneclick.isOfficialGachaUrl(nextConfig.gachaUrl)) throw new Error("同步網址不是官方抽卡紀錄服務，已拒絕儲存");
   if (typeof nextConfig.accessToken !== "string" || !nextConfig.accessToken.trim()) throw new Error("請輸入有效的同步授權憑證");
-  account.config = nextConfig;
+  // 一鍵版：只保留已知欄位，網址去掉查詢字串與片段，避免把夾帶的授權串存進設定
+  account.config = {gachaUrl: syncUrl.origin + syncUrl.pathname, accessToken: nextConfig.accessToken.trim()};
+  nextConfig.gachaUrl = account.config.gachaUrl;
   if(previousUrl!==account.config.gachaUrl || previousToken!==account.config.accessToken) {
     const nextUrl=account.config.gachaUrl;
     const previousRegion=poolResolver.serverKeyFromUrl(previousUrl);
@@ -571,6 +620,7 @@ ipcMain.handle("update-item-map", async () => {
       throw new Error("線上資料版本較舊，已保留目前的資料表");
     }
     const baseUrl=String(manifest.baseUrl||new URL(".",dataUpdateManifestUrl).href);
+    if (new URL(baseUrl).hostname!=="raw.githubusercontent.com") throw new Error("資料更新來源不是 GitHub，已拒絕");
     const pendingFiles=[],paths=new Set();
     const archiveDigests = {};
     let totalBytes=0,unchangedCount=0;
@@ -594,7 +644,8 @@ ipcMain.handle("update-item-map", async () => {
       }
       const fileUrl=new URL(file.url||relativePath,baseUrl);
       if(fileUrl.protocol!=="https:") throw new Error("資料更新網址必須使用 HTTPS");
-      const response=await fetch(fileUrl.href,{cache:"no-store",signal:AbortSignal.timeout(30000)});
+      if(fileUrl.hostname!=="raw.githubusercontent.com") throw new Error("資料更新來源不是 GitHub，已拒絕");
+      const response=await fetch(fileUrl.href,{cache:"no-store",redirect:"error",signal:AbortSignal.timeout(30000)});
       if(!response.ok) throw new Error(`下載 ${relativePath} 失敗（HTTP ${response.status}）`);
       const buffer=Buffer.from(await response.arrayBuffer());
       totalBytes+=buffer.length;
@@ -731,6 +782,7 @@ ipcMain.handle("delete-account", (event, accountId) => {
 });
 
 ipcMain.handle("switch-account", (event, accountId) => {
+  loginGeneration++; if (emailLogin) emailLogin.pending = null;
   assertNoSync();
   const store = loadAccountStore();
   if (!store.accounts.some(account => account.id === accountId)) throw new Error("找不到指定帳號");
@@ -845,6 +897,7 @@ ipcMain.handle("sync-account", async (event, {mode="quick",expected,confirmedIde
   let url;
   try {url=new URL(gachaUrl);} catch (_) {throw new Error("同步網址格式錯誤");}
   if (url.protocol!=="https:") throw new Error("同步網址必須使用 HTTPS");
+  if (!oneclick.isOfficialGachaUrl(gachaUrl)) throw new Error("同步網址不是官方抽卡紀錄服務，已停止同步");
   const server=poolResolver.serverKeyFromUrl(gachaUrl)||account.server;
   const endpoint=syncEndpointKey(gachaUrl);
   const verificationRequired=account.syncVerificationRequired===true && account.records.length>0;
@@ -1072,6 +1125,8 @@ ipcMain.handle("cancel-sync",()=>{
 
 async function checkAppUpdate() {
   const currentVersion = app.getVersion();
+  // 一鍵版：不提示更新到上游版本（上游版本沒有登入功能）
+  return {currentVersion,latestVersion:currentVersion,releaseName:"",releaseUrl:"",hasUpdate:false};
 
   const response = await fetch(
     "https://api.github.com/repos/shrsheng/GF2-Gacha-Tracker/releases/latest",
@@ -1101,6 +1156,49 @@ async function checkAppUpdate() {
     hasUpdate: isNewerVersion(latestVersion, currentVersion)
   };
 }
+
+// ---------- 一鍵版：信箱驗證碼登入 ----------
+let loginGeneration = 0;
+function assertAppSender(event) {
+  const norm = value => { try { return decodeURIComponent(value).split(String.fromCharCode(92)).join("/").toLowerCase(); } catch (_) { return ""; } };
+  const url = norm(event.senderFrame?.url || "");
+  const expected = norm(pathToFileURL(path.join(__dirname, "src")).href) + "/";
+  if (event.senderFrame !== event.sender.mainFrame || !url.startsWith(expected)) {
+    throw new Error("拒絕來源不明的請求");
+  }
+}
+ipcMain.handle("email-login-send", async (event, email) => {
+  assertAppSender(event);
+  ensureDataFile();
+  await emailLogin.sendCode(email, getActiveAccount().id);
+  return true;
+});
+ipcMain.handle("email-login-verify", async (event, code, expected) => {
+  assertAppSender(event);
+  ensureDataFile();
+  const generation = loginGeneration;
+  const config = await emailLogin.verify(code, getActiveAccount().id);
+  if (generation !== loginGeneration) throw new Error("登入已被取消（期間清除了登入憑證），請重新登入");
+  saveConfig(config, expected);
+  return tokenVault.status(getActiveAccount().id);
+});
+ipcMain.handle("login-status", () => tokenVault.status(getActiveAccount().id));
+ipcMain.handle("set-remember-login", (event, value) => {
+  assertAppSender(event);
+  tokenVault.setRemember(value === true);
+  return tokenVault.status(getActiveAccount().id);
+});
+ipcMain.handle("clear-login", (event) => {
+  assertAppSender(event);
+  assertNoSync();
+  loginGeneration++;
+  const store = loadAccountStore();
+  store.accounts.forEach(account => { account.config = {...(account.config || {}), accessToken: ""}; });
+  saveAccountStoreAndMirror(store);
+  tokenVault.clearAll();
+  emailLogin.pending = null;
+  return tokenVault.status(getActiveAccount().id);
+});
 
 ipcMain.handle("check-app-update", checkAppUpdate);
 

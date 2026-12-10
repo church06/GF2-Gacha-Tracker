@@ -198,7 +198,7 @@ try {
   console.log(`Renewed authorization: ${renewed.pages} pages, ${renewed.elapsedMs} ms vs ordinary ${ordinary.elapsedMs} ms`);
   requestDelay=0;
 
-  call("save-config",{gachaUrl:syntheticUrl+"?same-region=1"},expected());
+  call("save-config",{gachaUrl:syntheticUrl+"-same-region"},expected());
   const newEndpoint=await sync("quick");
   assert.equal(newEndpoint.verification.status,"verified-history");
   assert.equal(newEndpoint.pages,ordinary.pages,"same region URL change can revalidate the previous anchors");
@@ -532,7 +532,7 @@ try {
       return {ok:true,json:async()=>({tag_name:"v9.0.0"})};
     }
     if (url.endsWith("/data-update-manifest.json")) {
-      return {ok:true,json:async()=>({version:offeredVersion,baseUrl:"https://example.invalid/",files:offeredFiles,calendar:offeredCalendar})};
+      return {ok:true,json:async()=>({version:offeredVersion,baseUrl:"https://raw.githubusercontent.com/",files:offeredFiles,calendar:offeredCalendar})};
     }
     const file = new URL(url).pathname.slice(1);
     const buffer = catalogFiles.get(file);
@@ -540,8 +540,8 @@ try {
     return {ok:true,arrayBuffer:async()=>buffer};
   };
   const launchNotices = await Promise.all([call("check-launch-updates"), call("check-launch-updates")]);
-  assert.deepEqual(plain(launchNotices), [{hasDataUpdate:true,hasAppUpdate:true},{hasDataUpdate:true,hasAppUpdate:true}]);
-  assert.equal(launchRequests.length, 2);
+  assert.deepEqual(plain(launchNotices), [{hasDataUpdate:true,hasAppUpdate:false},{hasDataUpdate:true,hasAppUpdate:false}]);
+  assert.equal(launchRequests.length, 1);
   const newSignature = offer("signatureMap.json",{海倫:"謎語永護"});
   offeredFiles=[newSignature,offer("poolMap.generated.json",{pools:[null]})];
   await assert.rejects(call("update-item-map"),/資料表格式錯誤/);

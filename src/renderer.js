@@ -4470,3 +4470,84 @@ async function initializeApp() {
 }
 runAccountOperation(initializeApp);
 void showLaunchUpdateNotice();
+
+
+// ---------- 一鍵版：信箱驗證碼登入 ----------
+async function refreshLoginStatus() {
+  try {
+    const status = await window.gf2API.loginStatus();
+    const text = document.getElementById("loginStatusText");
+    if (status.loggedIn) {
+      const until = status.expiresAt ? new Date(status.expiresAt).toLocaleString() : "未知";
+      text.textContent = `已登入，憑證有效至 ${until}${status.persisted ? "（已用 Windows 加密保存）" : "（只存在記憶體，關閉程式即清除）"}`;
+    } else {
+      text.textContent = "尚未登入：輸入信箱 → 發送驗證碼 → 輸入驗證碼 → 登入。";
+    }
+    document.getElementById("rememberLoginInput").checked = status.remember;
+    document.getElementById("rememberLoginInput").disabled = !status.canEncrypt;
+    return status;
+  } catch (error) { console.error(error); return null; }
+}
+
+(function initEmailLogin() {
+  const emailInput = document.getElementById("loginEmailInput");
+  const codeInput = document.getElementById("loginCodeInput");
+  const sendBtn = document.getElementById("sendLoginCodeBtn");
+  emailInput.value = localStorage.getItem("gf2oneclick.email") || "";
+  let cooldown = 0;
+  const tick = () => {
+    if (cooldown <= 0) { sendBtn.disabled = false; sendBtn.textContent = "發送驗證碼"; return; }
+    sendBtn.disabled = true; sendBtn.textContent = `${cooldown} 秒後可重發`; cooldown--; setTimeout(tick, 1000);
+  };
+  sendBtn.addEventListener("click", async () => {
+    sendBtn.disabled = true;
+    try {
+      await window.gf2API.emailLoginSend(emailInput.value);
+      if (document.getElementById("rememberLoginInput").checked) localStorage.setItem("gf2oneclick.email", emailInput.value.trim());
+      else localStorage.removeItem("gf2oneclick.email");
+      setSyncStatus("驗證碼已寄出，請到信箱查看。");
+      codeInput.focus();
+      cooldown = 60; tick();
+    } catch (error) { alert(error.message || "發送驗證碼失敗"); sendBtn.disabled = false; }
+  });
+  const doLogin = () => runAccountOperation(async () => {
+    const code = codeInput.value;
+    codeInput.value = "";
+    await window.gf2API.emailLoginVerify(code, accountContext);
+    await loadRecords();
+    await loadConfigToUI();
+    await refreshLoginStatus();
+    setSyncStatus("登入成功，開始更新資料…");
+    document.getElementById("syncSettingPanel").classList.add("hidden");
+    setTimeout(() => document.getElementById("realSyncBtn").click(), 0);
+  });
+  document.getElementById("emailLoginBtn").addEventListener("click", doLogin);
+  codeInput.addEventListener("keydown", event => { if (event.key === "Enter") doLogin(); });
+  document.getElementById("rememberLoginInput").addEventListener("change", async event => {
+    await window.gf2API.setRememberLogin(event.target.checked);
+    if (!event.target.checked) localStorage.removeItem("gf2oneclick.email");
+    await refreshLoginStatus();
+  });
+  document.getElementById("clearLoginBtn").addEventListener("click", () => runAccountOperation(async () => {
+    if (!confirm("將清除所有帳號的登入憑證與記住的信箱，之後需要重新用信箱驗證碼登入。抽卡紀錄不受影響。是否繼續？")) return;
+    await window.gf2API.clearLogin();
+    localStorage.removeItem("gf2oneclick.email");
+    emailInput.value = "";
+    codeInput.value = "";
+    await loadConfigToUI();
+    await refreshLoginStatus();
+    setSyncStatus("已清除登入憑證。");
+  }));
+  document.getElementById("toggleManualConfigBtn").addEventListener("click", () =>
+    document.getElementById("manualConfigRow").classList.toggle("hidden"));
+  // 啟動時：未登入就直接打開登入面板；已登入則自動更新一次
+  setTimeout(async () => {
+    const status = await refreshLoginStatus();
+    if (!status) return;
+    if (!status.loggedIn) document.getElementById("syncSettingPanel").classList.remove("hidden");
+    else {
+      const wait = () => accountOperationBusy ? setTimeout(wait, 300) : document.getElementById("realSyncBtn").click();
+      wait();
+    }
+  }, 800);
+})();

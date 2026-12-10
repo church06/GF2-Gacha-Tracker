@@ -2604,3 +2604,15 @@ img[data-art-name] { object-view-box: var(--art-view-box, none); image-rendering
 .import-source-body label { display: grid; gap: 6px; font-size: 13px; }
 .import-source-body select { width: 100%; min-width: 0; height: 38px; padding: 0 8px; color: #29404E; background: #FBFCFD; border: 1px solid #9EB2BE; }
 .import-source-body .account-edit-actions { margin-top: 18px; }
+
+/* 一鍵版：信箱登入 */
+#syncSettingPanel { flex-direction: column; align-items: stretch; }
+.oneclick-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.oneclick-row.hidden { display: none !important; }
+.oneclick-title { font-size: 12px; white-space: nowrap; }
+#loginEmailInput { flex: 1; min-width: 200px; }
+#loginCodeInput { width: 120px; }
+.oneclick-sub { color: var(--muted); font-size: 11px; }
+.oneclick-sub #loginStatusText { flex: 1; }
+.oneclick-remember { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.oneclick-remember input { min-width: auto !important; padding: 0 !important; }

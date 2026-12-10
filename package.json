@@ -1,7 +1,7 @@
 {
-  "name": "gf2-gacha-tool",
-  "version": "2.5.0",
-  "description": "少女前線2：追放 抽卡統計工具",
+  "name": "gf2-gacha-oneclick",
+  "version": "2.5.0-oneclick.2",
+  "description": "少女前線2：追放 抽卡統計工具（一鍵登入版，基於 shrsheng/GF2-Gacha-Tracker v2.5）",
   "main": "main.js",
   "author": "LiaoSAM",
   "license": "MIT",
@@ -20,9 +20,9 @@
     "electron-builder": "26.18.1"
   },
   "build": {
-    "appId": "com.gf2.gacha.tool",
-    "productName": "GF2 Gacha Tracker",
-    "artifactName": "GF2GT-${version}-${os}-${arch}.${ext}",
+    "appId": "local.gf2.gacha.oneclick",
+    "productName": "GF2GachaOneClick",
+    "artifactName": "GF2-Gacha-OneClick-${version}.${ext}",
     "directories": {
       "output": "dist"
     },
@@ -43,14 +43,8 @@
       "assets/**/*"
     ],
     "win": {
-      "target": "nsis",
+      "target": "portable",
       "icon": "assets/icon.ico"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
     }
   },
   "allowScripts": {
@@ -59,5 +53,6 @@
   "overrides": {
     "minimatch@>=7.0.0": "11.0.10",
     "tar": "8.1.2"
-  }
+  },
+  "productName": "GF2GachaOneClick"
 }
