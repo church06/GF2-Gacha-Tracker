@@ -4534,7 +4534,7 @@ async function refreshLoginStatus() {
     const text = document.getElementById("loginStatusText");
     if (status.loggedIn) {
       const until = status.expiresAt ? new Date(status.expiresAt).toLocaleString() : "未知";
-      text.textContent = `已登入，憑證有效至 ${until}${status.persisted ? "（已用 Windows 加密保存）" : "（只存在記憶體，關閉程式即清除）"}`;
+      text.textContent = `已登入，憑證有效至 ${until}${status.persisted ? "（已加密保存在本機）" : "（只存在記憶體，關閉程式即清除）"}`;
     } else {
       text.textContent = "尚未登入：按「官方登入」用平常進遊戲的方式登入（Google 等）。";
     }

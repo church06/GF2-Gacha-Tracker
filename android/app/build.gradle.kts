@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
@@ -10,6 +12,13 @@ val buildWeb by tasks.registering(Exec::class) {
 }
 tasks.named("preBuild") { dependsOn(buildWeb) }
 
+// Release signing: keystore + passwords live OUTSIDE the repository (../../signing/keystore.properties by default).
+val keystoreProps = Properties().apply {
+    val path = (findProperty("gf2.keystoreProps") as String?) ?: rootProject.file("../../signing/keystore.properties").path
+    val f = file(path)
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 android {
     namespace = "church06.gf2oneclick"
     compileSdk = 36
@@ -18,11 +27,22 @@ android {
         applicationId = "church06.gf2oneclick"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.1"
+        versionCode = 2
+        versionName = "1.0.2"
+    }
+    signingConfigs {
+        if (!keystoreProps.isEmpty) create("release") {
+            storeFile = file(keystoreProps.getProperty("storeFile"))
+            storePassword = keystoreProps.getProperty("storePassword")
+            keyAlias = keystoreProps.getProperty("keyAlias")
+            keyPassword = keystoreProps.getProperty("keyPassword")
+        }
     }
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            if (!keystoreProps.isEmpty) signingConfig = signingConfigs.getByName("release")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
