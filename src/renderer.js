@@ -4481,7 +4481,7 @@ async function refreshLoginStatus() {
       const until = status.expiresAt ? new Date(status.expiresAt).toLocaleString() : "未知";
       text.textContent = `已登入，憑證有效至 ${until}${status.persisted ? "（已用 Windows 加密保存）" : "（只存在記憶體，關閉程式即清除）"}`;
     } else {
-      text.textContent = "尚未登入：輸入信箱 → 發送驗證碼 → 輸入驗證碼 → 登入。";
+      text.textContent = "尚未登入：按「官方登入」用平常進遊戲的方式登入（Google 等）。";
     }
     document.getElementById("rememberLoginInput").checked = status.remember;
     document.getElementById("rememberLoginInput").disabled = !status.canEncrypt;
@@ -4522,6 +4522,22 @@ async function refreshLoginStatus() {
     setTimeout(() => document.getElementById("realSyncBtn").click(), 0);
   });
   document.getElementById("emailLoginBtn").addEventListener("click", doLogin);
+  document.getElementById("officialLoginBtn").addEventListener("click", () => runAccountOperation(async () => {
+    setSyncStatus("已開啟官方登入視窗，請在視窗中登入…");
+    try {
+      await window.gf2API.officialLogin(accountContext);
+    } catch (error) {
+      const message = String(error.message || "").replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+      if (/已關閉登入視窗/.test(message)) { setSyncStatus("已取消登入。"); return; }
+      throw new Error(message || "登入失敗");
+    }
+    await loadRecords();
+    await loadConfigToUI();
+    await refreshLoginStatus();
+    setSyncStatus("登入成功，開始更新資料…");
+    document.getElementById("syncSettingPanel").classList.add("hidden");
+    setTimeout(() => document.getElementById("realSyncBtn").click(), 0);
+  }));
   codeInput.addEventListener("keydown", event => { if (event.key === "Enter") doLogin(); });
   document.getElementById("rememberLoginInput").addEventListener("change", async event => {
     await window.gf2API.setRememberLogin(event.target.checked);

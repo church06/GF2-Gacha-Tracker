@@ -118,7 +118,12 @@
 
       <section id="syncSettingPanel" class="sync-panel hidden">
         <div class="oneclick-row">
-          <strong class="oneclick-title">信箱登入（日服）</strong>
+          <strong class="oneclick-title">登入（日服）</strong>
+          <button id="officialLoginBtn" class="primary-btn" type="button">官方登入（Google / Apple / 信箱）</button>
+          <span class="oneclick-hint">與遊戲內登入相同的官方視窗，登入後自動更新資料</span>
+        </div>
+        <div class="oneclick-row">
+          <strong class="oneclick-title">或信箱驗證碼</strong>
           <input id="loginEmailInput" type="email" autocomplete="email" aria-label="遊戲登入信箱" placeholder="遊戲登入用的信箱">
           <button id="sendLoginCodeBtn" class="secondary-btn" type="button">發送驗證碼</button>
           <input id="loginCodeInput" type="text" inputmode="numeric" autocomplete="one-time-code" aria-label="驗證碼" placeholder="驗證碼">

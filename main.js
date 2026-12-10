@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, safeStorage } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, safeStorage, session } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -1181,6 +1181,69 @@ ipcMain.handle("email-login-verify", async (event, code, expected) => {
   if (generation !== loginGeneration) throw new Error("登入已被取消（期間清除了登入憑證），請重新登入");
   saveConfig(config, expected);
   return tokenVault.status(getActiveAccount().id);
+});
+// ---------- 一鍵版：官方登入視窗（Google / Apple / 信箱，與遊戲內登入相同） ----------
+let officialLoginWin = null;
+const LOGIN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36";
+ipcMain.handle("official-login-start", (event, expected) => {
+  assertAppSender(event);
+  ensureDataFile();
+  if (officialLoginWin && !officialLoginWin.isDestroyed()) { officialLoginWin.focus(); throw new Error("登入視窗已開啟"); }
+  const accountId = getActiveAccount().id;
+  const generation = loginGeneration;
+  const partition = "gf2-official-login";   // 不加 persist: 前綴 → 只存在記憶體，不落盤
+  const ses = session.fromPartition(partition);
+  ses.setUserAgent(LOGIN_UA);
+  return new Promise((resolve, reject) => {
+    const win = new BrowserWindow({
+      width: 520, height: 760, title: "官方登入", autoHideMenuBar: true,
+      parent: BrowserWindow.fromWebContents(event.sender) || undefined,
+      webPreferences: { partition, preload: path.join(__dirname, "src", "login-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false }
+    });
+    officialLoginWin = win;
+    let settled = false;
+    const cleanup = () => {
+      ipcMain.removeListener("official-login-ready", onReady);
+      ipcMain.removeListener("official-login-result", onResult);
+      ses.clearStorageData().catch(() => {});
+      ses.clearCache().catch(() => {});
+    };
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!win.isDestroyed()) win.close();
+      if (error) reject(error); else resolve(value);
+    };
+    const fromLoginPage = e => !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame &&
+      String(e.senderFrame.url).startsWith(oneclick.OFFICIAL_LOGIN_URL);
+    const onReady = e => {
+      if (!fromLoginPage(e)) return;
+      setTimeout(() => { if (!win.isDestroyed()) win.webContents.executeJavaScript("PnJS.signIn()", true).catch(() => {}); }, 800);
+    };
+    const onResult = async (e, raw) => {
+      if (!fromLoginPage(e)) return;
+      try {
+        let account; try { account = JSON.parse(raw); } catch (_) { throw new Error("登入結果格式不正確"); }
+        const jwt = oneclick.findPassportJwt(account);
+        if (!jwt) throw new Error("登入結果中找不到通行證憑證");
+        const config = await oneclick.exchangeJwt(jwt);
+        if (generation !== loginGeneration || getActiveAccount().id !== accountId) throw new Error("登入期間帳號已切換或憑證已清除，請重新登入");
+        saveConfig(config, expected);
+        finish(null, tokenVault.status(accountId));
+      } catch (error) { finish(error); }
+    };
+    ipcMain.on("official-login-ready", onReady);
+    ipcMain.on("official-login-result", onResult);
+    win.on("closed", () => { officialLoginWin = null; finish(new Error("已關閉登入視窗")); });
+    // Google / Apple 登入會開新視窗：只允許 https，與登入頁共用同一個記憶體 session
+    win.webContents.setWindowOpenHandler(({url}) => /^https:\/\//i.test(url)
+      ? {action: "allow", overrideBrowserWindowOptions: {width: 520, height: 720, parent: win, autoHideMenuBar: true,
+          webPreferences: {partition, contextIsolation: true, sandbox: true, nodeIntegration: false}}}
+      : {action: "deny"});
+    win.webContents.on("will-navigate", (e, url) => { if (!/^https:\/\//i.test(url)) e.preventDefault(); });
+    win.loadURL(oneclick.OFFICIAL_LOGIN_URL).catch(error => finish(new Error(`無法開啟官方登入頁（${error.code || "網路錯誤"}）`)));
+  });
 });
 ipcMain.handle("login-status", () => tokenVault.status(getActiveAccount().id));
 ipcMain.handle("set-remember-login", (event, value) => {

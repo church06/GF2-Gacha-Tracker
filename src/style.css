@@ -2616,3 +2616,4 @@ img[data-art-name] { object-view-box: var(--art-view-box, none); image-rendering
 .oneclick-sub #loginStatusText { flex: 1; }
 .oneclick-remember { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .oneclick-remember input { min-width: auto !important; padding: 0 !important; }
+.oneclick-hint { color: var(--muted); font-size: 11px; }

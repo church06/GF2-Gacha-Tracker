@@ -60,6 +60,44 @@ function tokenExpiresAt(token) {
   } catch (_) { return null; }
 }
 
+// Passport jwt (from email login or the official SDK login window) -> 7-day gacha token.
+// The jwt itself is never stored; only the gacha token is returned.
+async function exchangeJwt(jwt) {
+  let uid;
+  try { uid = jwtPayload(jwt).uid; } catch (_) { uid = null; }
+  if (uid === null || uid === undefined || uid === "") throw new Error("登入憑證格式不正確");
+  const response = await fetch(XINDONG, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ os: 3, game_channel_id: 10001, uid: String(uid), game_name: "EXILIUM", jwt })
+  });
+  if (!response.ok) throw new Error(`換取抽卡授權失敗（HTTP ${response.status}）`);
+  const data = await response.json();
+  if (data.code !== 0 || !data.data?.access_token) throw new Error(`換取抽卡授權失敗（代碼 ${Number(data.code)}）`);
+  return { gachaUrl: JP_GACHA_URL, accessToken: data.data.access_token };
+}
+
+// The SDK hands over an account object; find the passport jwt in it without assuming the field name.
+function findPassportJwt(account) {
+  const seen = new Set();
+  const walk = value => {
+    if (typeof value === "string") {
+      const parts = value.split(".");
+      if (parts.length === 3) { try { const p = jwtPayload(value); if (p && p.uid !== undefined) return value; } catch (_) {} }
+      return null;
+    }
+    if (!value || typeof value !== "object" || seen.has(value)) return null;
+    seen.add(value);
+    for (const key of ["jwt", "token", "access_token"]) { const hit = walk(value[key]); if (hit) return hit; }
+    for (const child of Object.values(value)) { const hit = walk(child); if (hit) return hit; }
+    return null;
+  };
+  return walk(account);
+}
+
+const OFFICIAL_LOGIN_URL = "https://platform.17996cdn.net/assets/html/pages/pn_unity_sdk_bridge.html";
+const LOGIN_APP_ID = 2088100;
+
 class EmailLogin {
   constructor(deviceFile) { this.deviceFile = deviceFile; this.pending = null; }
 
@@ -97,16 +135,8 @@ class EmailLogin {
     const { email, term } = this.pending;
     const login = await postForm("api/login", [...this.common(), ["term", term], ["code", code], ["openid", email], ["email", email], ["provider", "email"]]);
     if (login.code !== 0 || !login.jwt) throw new Error(`登入失敗（代碼 ${Number(login.code)}），請確認驗證碼`);
-    const response = await fetch(XINDONG, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ os: 3, game_channel_id: 10001, uid: String(jwtPayload(login.jwt).uid), game_name: "EXILIUM", jwt: login.jwt })
-    });
-    if (!response.ok) throw new Error(`換取抽卡授權失敗（HTTP ${response.status}）`);
-    const data = await response.json();
-    if (data.code !== 0 || !data.data?.access_token) throw new Error(`換取抽卡授權失敗（代碼 ${Number(data.code)}）`);
-    this.pending = null;   // the jwt is dropped here; only the 7-day gacha token is kept
-    return { gachaUrl: JP_GACHA_URL, accessToken: data.data.access_token };
+    this.pending = null;
+    return exchangeJwt(login.jwt);
   }
 }
 
@@ -195,4 +225,4 @@ function stripTokens(store) {
   return { ...store, accounts: store.accounts.map(a => ({ ...a, config: { ...(a.config || {}), accessToken: "" } })) };
 }
 
-module.exports = { EmailLogin, TokenVault, stripTokens, isOfficialGachaUrl, JP_GACHA_URL, tokenExpiresAt };
+module.exports = { exchangeJwt, findPassportJwt, OFFICIAL_LOGIN_URL, LOGIN_APP_ID, EmailLogin, TokenVault, stripTokens, isOfficialGachaUrl, JP_GACHA_URL, tokenExpiresAt };
