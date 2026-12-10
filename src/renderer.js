@@ -2904,6 +2904,11 @@ async function loadConfigToUI() {
   } else {
     configStatus.textContent = "尚未設定同步資訊。";
   }
+  // 一鍵版：切換帳號後同步更新伺服器選擇與登入狀態
+  setTimeout(() => {
+    if (typeof refreshLoginRegion === "function") refreshLoginRegion().catch(() => {});
+    if (typeof refreshLoginStatus === "function") refreshLoginStatus();
+  }, 0);
 }
 
 async function refreshAccountSwitcher() {
@@ -4472,6 +4477,32 @@ runAccountOperation(initializeApp);
 void showLaunchUpdateNotice();
 
 
+// ---------- 一鍵版：伺服器選擇 ----------
+let loginRegions = [];
+function currentLoginRegion() { return document.getElementById("loginRegionSelect").value || "jp"; }
+async function refreshLoginRegion() {
+  const select = document.getElementById("loginRegionSelect");
+  if (!loginRegions.length) {
+    loginRegions = await window.gf2API.listRegions();
+    select.innerHTML = "";
+    for (const r of loginRegions) {
+      const option = document.createElement("option");
+      option.value = r.key; option.textContent = r.verified ? r.label : `${r.label}（測試中）`;
+      select.appendChild(option);
+    }
+    select.addEventListener("change", () => localStorage.setItem("gf2oneclick.region", select.value));
+  }
+  // 依目前帳號已存的抽卡網址自動選服；沒有就用上次的選擇
+  let key = localStorage.getItem("gf2oneclick.region") || "jp";
+  try {
+    const config = await window.gf2API.loadConfig();
+    const host = config.gachaUrl ? new URL(config.gachaUrl).hostname : "";
+    const hit = loginRegions.find(r => new URL(r.gacha).hostname === host);
+    if (hit) key = hit.key;
+  } catch (_) {}
+  if (loginRegions.some(r => r.key === key)) select.value = key;
+}
+
 // ---------- 一鍵版：信箱驗證碼登入 ----------
 async function refreshLoginStatus() {
   try {
@@ -4513,7 +4544,7 @@ async function refreshLoginStatus() {
   const doLogin = () => runAccountOperation(async () => {
     const code = codeInput.value;
     codeInput.value = "";
-    await window.gf2API.emailLoginVerify(code, accountContext);
+    await window.gf2API.emailLoginVerify(code, accountContext, currentLoginRegion());
     await loadRecords();
     await loadConfigToUI();
     await refreshLoginStatus();
@@ -4522,10 +4553,21 @@ async function refreshLoginStatus() {
     setTimeout(() => document.getElementById("realSyncBtn").click(), 0);
   });
   document.getElementById("emailLoginBtn").addEventListener("click", doLogin);
+  document.getElementById("importGameLogBtn").addEventListener("click", () => runAccountOperation(async () => {
+    try { await window.gf2API.importGameLog(accountContext); }
+    catch (error) { throw new Error(String(error.message || "").replace(/^Error invoking remote method '[^']+': (Error: )?/, "") || "匯入失敗"); }
+    await loadRecords();
+    await loadConfigToUI();
+    await refreshLoginStatus();
+    await refreshLoginRegion();
+    setSyncStatus("已從遊戲日誌匯入，開始更新資料…");
+    document.getElementById("syncSettingPanel").classList.add("hidden");
+    setTimeout(() => document.getElementById("realSyncBtn").click(), 0);
+  }));
   document.getElementById("officialLoginBtn").addEventListener("click", () => runAccountOperation(async () => {
     setSyncStatus("已開啟官方登入視窗，請在視窗中登入…");
     try {
-      await window.gf2API.officialLogin(accountContext);
+      await window.gf2API.officialLogin(accountContext, currentLoginRegion());
     } catch (error) {
       const message = String(error.message || "").replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
       if (/已關閉登入視窗/.test(message)) { setSyncStatus("已取消登入。"); return; }
@@ -4558,6 +4600,7 @@ async function refreshLoginStatus() {
     document.getElementById("manualConfigRow").classList.toggle("hidden"));
   // 啟動時：未登入就直接打開登入面板；已登入則自動更新一次
   setTimeout(async () => {
+    await refreshLoginRegion().catch(() => {});
     const status = await refreshLoginStatus();
     if (!status) return;
     if (!status.loggedIn) document.getElementById("syncSettingPanel").classList.remove("hidden");

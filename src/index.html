@@ -118,7 +118,8 @@
 
       <section id="syncSettingPanel" class="sync-panel hidden">
         <div class="oneclick-row">
-          <strong class="oneclick-title">登入（日服）</strong>
+          <strong class="oneclick-title">伺服器</strong>
+          <select id="loginRegionSelect" aria-label="伺服器"></select>
           <button id="officialLoginBtn" class="primary-btn" type="button">官方登入（Google / Apple / 信箱）</button>
           <span class="oneclick-hint">請選擇與遊戲內相同的登入方式（同一信箱的 Google 與信箱登入可能是不同帳號）；建議先關閉遊戲，登入可能讓遊戲需要重新登入</span>
         </div>
@@ -128,6 +129,11 @@
           <button id="sendLoginCodeBtn" class="secondary-btn" type="button">發送驗證碼</button>
           <input id="loginCodeInput" type="text" inputmode="numeric" autocomplete="one-time-code" aria-label="驗證碼" placeholder="驗證碼">
           <button id="emailLoginBtn" class="primary-btn" type="button">登入並更新資料</button>
+        </div>
+        <div class="oneclick-row">
+          <strong class="oneclick-title">國服 / 海外服</strong>
+          <button id="importGameLogBtn" class="secondary-btn" type="button">從遊戲日誌匯入</button>
+          <span class="oneclick-hint">國服、Sunborn 海外服（歐美 Steam 國際版）用：先開遊戲進入「採購 → 記錄」頁，再按此鈕。不需登入，不會擠掉遊戲</span>
         </div>
         <div class="oneclick-row oneclick-sub">
           <span id="loginStatusText">尚未登入</span>

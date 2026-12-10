@@ -7,8 +7,19 @@ const path = require("path");
 const crypto = require("crypto");
 
 const API = "https://p4.17996api.net";
-const XINDONG = "https://gf2-zoneinfo-jp.haoplay.com/passport/xindong_login";
-const JP_GACHA_URL = "https://gf2-gacha-record-jp.haoplay.com/list";
+// HaoPlay 各區服：同一套 HaoPlay 帳號登入，換票時依區服使用不同的 zoneinfo 主機。
+// 只有日服經過實測；其餘依公開工具的網域推測（gacha 網域多源一致，換票路徑未經實測）。
+const REGIONS = {
+  jp:   { label: "日服",              zoneinfo: "https://gf2-zoneinfo-jp.haoplay.com",   gacha: "https://gf2-gacha-record-jp.haoplay.com/list",   verified: true },
+  kr:   { label: "韓服",              zoneinfo: "https://gf2-zoneinfo-kr.haoplay.com",   gacha: "https://gf2-gacha-record-kr.haoplay.com/list",   verified: false },
+  asia: { label: "台港澳服",          zoneinfo: "https://gf2-zoneinfo-asia.haoplay.com", gacha: "https://gf2-gacha-record-asia.haoplay.com/list", verified: false },
+  intl: { label: "國際服（HaoPlay）", zoneinfo: "https://gf2-zoneinfo-intl.haoplay.com", gacha: "https://gf2-gacha-record-intl.haoplay.com/list", verified: false }
+};
+function regionOf(key) {
+  if (!Object.prototype.hasOwnProperty.call(REGIONS, key)) throw new Error("不支援的伺服器");
+  return REGIONS[key];
+}
+const JP_GACHA_URL = REGIONS.jp.gacha;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0";
 const TOP = "https://platform.17996cdn.net/assets/html/pages/pn_unity_sdk_bridge.html";
 const md5 = s => crypto.createHash("md5").update(s, "utf8").digest("hex");
@@ -62,19 +73,21 @@ function tokenExpiresAt(token) {
 
 // Passport jwt (from email login or the official SDK login window) -> 7-day gacha token.
 // The jwt itself is never stored; only the gacha token is returned.
-async function exchangeJwt(jwt) {
+async function exchangeJwt(jwt, regionKey = "jp") {
+  const region = regionOf(regionKey);
   let uid;
   try { uid = jwtPayload(jwt).uid; } catch (_) { uid = null; }
   if (uid === null || uid === undefined || uid === "") throw new Error("登入憑證格式不正確");
-  const response = await fetch(XINDONG, {
+  const response = await fetch(`${region.zoneinfo}/passport/xindong_login`, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ os: 3, game_channel_id: 10001, uid: String(uid), game_name: "EXILIUM", jwt })
   });
-  if (!response.ok) throw new Error(`換取抽卡授權失敗（HTTP ${response.status}）`);
+  const hint = region.verified ? "" : "；此伺服器仍在測試，若持續失敗請改用「從遊戲日誌匯入」";
+  if (!response.ok) throw new Error(`換取抽卡授權失敗（HTTP ${response.status}${hint}）`);
   const data = await response.json();
-  if (data.code !== 0 || !data.data?.access_token) throw new Error(`換取抽卡授權失敗（代碼 ${Number(data.code)}）`);
-  return { gachaUrl: JP_GACHA_URL, accessToken: data.data.access_token };
+  if (data.code !== 0 || !data.data?.access_token) throw new Error(`換取抽卡授權失敗（代碼 ${Number(data.code)}${hint}）`);
+  return { gachaUrl: region.gacha, accessToken: data.data.access_token };
 }
 
 // The SDK hands over an account object; find the passport jwt in it without assuming the field name.
@@ -125,7 +138,8 @@ class EmailLogin {
     this.pending = { email, term: init.term, at: Date.now(), accountId };
   }
 
-  async verify(code, accountId) {
+  async verify(code, accountId, regionKey = "jp") {
+    regionOf(regionKey);
     code = String(code || "").trim();
     if (!this.pending) throw new Error("請先發送驗證碼");
     if (this.pending.accountId !== accountId) { this.pending = null; throw new Error("帳號已切換，請重新發送驗證碼"); }
@@ -135,7 +149,7 @@ class EmailLogin {
     const login = await postForm("api/login", [...this.common(), ["term", term], ["code", code], ["openid", email], ["email", email], ["provider", "email"]]);
     if (login.code !== 0 || !login.jwt) throw new Error(`登入失敗（代碼 ${Number(login.code)}），請確認驗證碼`);
     this.pending = null;
-    return exchangeJwt(login.jwt);
+    return exchangeJwt(login.jwt, regionKey);
   }
 }
 
@@ -224,4 +238,14 @@ function stripTokens(store) {
   return { ...store, accounts: store.accounts.map(a => ({ ...a, config: { ...(a.config || {}), accessToken: "" } })) };
 }
 
-module.exports = { exchangeJwt, findPassportJwt, OFFICIAL_LOGIN_URL, LOGIN_APP_ID, EmailLogin, TokenVault, stripTokens, isOfficialGachaUrl, JP_GACHA_URL, tokenExpiresAt };
+// ---------- 從遊戲日誌匯入（國服 / Sunborn 海外服的遊戲會把抽卡網址與授權寫進 Player.log） ----------
+// 只讀本機檔案，不登入、不會擠掉遊戲。回傳最新一筆「網址 + 授權」，不輸出任何內容到日誌。
+function extractFromGameLog(text) {
+  const last = (re) => { let m, hit = null; re.lastIndex = 0; while ((m = re.exec(text))) hit = m[1]; return hit; };
+  const url = last(/"k":"gacha_record_url","v":"([^"]{1,512})"/g) || last(/"gacha_record_url":"([^"]{1,512})"/g);
+  const token = last(/"access_token":"([^"]{16,4096})"/g);
+  if (!url || !token) return null;
+  return { gachaUrl: url.split("\\/").join("/"), accessToken: token };   // JSON 轉義的 \/ → /
+}
+
+module.exports = { REGIONS, regionOf, extractFromGameLog, exchangeJwt, findPassportJwt, OFFICIAL_LOGIN_URL, LOGIN_APP_ID, EmailLogin, TokenVault, stripTokens, isOfficialGachaUrl, JP_GACHA_URL, tokenExpiresAt };

@@ -38,9 +38,11 @@ contextBridge.exposeInMainWorld("gf2API", {
   openExternalUrl: (url) => ipcRenderer.invoke("open-external-url", url),
   exportManualTemplate: () => ipcRenderer.invoke("export-manual-template"),
   importManualRecords: () => ipcRenderer.invoke("import-manual-records"),
-  officialLogin: (expected) => ipcRenderer.invoke("official-login-start", expected),
+  officialLogin: (expected, region) => ipcRenderer.invoke("official-login-start", expected, region),
+  importGameLog: (expected) => ipcRenderer.invoke("import-game-log", expected),
+  listRegions: () => ipcRenderer.invoke("list-regions"),
   emailLoginSend: (email) => ipcRenderer.invoke("email-login-send", email),
-  emailLoginVerify: (code, expected) => ipcRenderer.invoke("email-login-verify", code, expected),
+  emailLoginVerify: (code, expected, region) => ipcRenderer.invoke("email-login-verify", code, expected, region),
   loginStatus: () => ipcRenderer.invoke("login-status"),
   setRememberLogin: (value) => ipcRenderer.invoke("set-remember-login", value),
   clearLogin: () => ipcRenderer.invoke("clear-login")
