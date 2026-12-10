@@ -18,6 +18,10 @@ val keystoreProps = Properties().apply {
     val f = file(path)
     if (f.exists()) f.inputStream().use { load(it) }
 }
+// Never produce an unsigned / wrongly signed release by accident.
+if (keystoreProps.isEmpty && gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+    throw GradleException("Release build needs ../../signing/keystore.properties (or -Pgf2.keystoreProps=...)")
+}
 
 android {
     namespace = "church06.gf2oneclick"
@@ -27,8 +31,8 @@ android {
         applicationId = "church06.gf2oneclick"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.2"
+        versionCode = 3
+        versionName = "1.0.3"
     }
     signingConfigs {
         if (!keystoreProps.isEmpty) create("release") {
@@ -55,5 +59,5 @@ android {
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.webkit:webkit:1.18.0")
 }

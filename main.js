@@ -1222,12 +1222,10 @@ async function nativeOfficialLogin(expected, region) {
   const accountId = getActiveAccount().id;
   const generation = loginGeneration;
   try {
-    const raw = await globalThis.gf2NativeLogin();
-    if (typeof raw !== "string" || raw.length > 64 * 1024) throw new Error("登入結果格式不正確");
-    let account; try { account = JSON.parse(raw); } catch (_) { throw new Error("登入結果格式不正確"); }
-    const jwt = oneclick.findPassportJwt(account);
-    if (!jwt) throw new Error("登入結果中找不到通行證憑證");
-    const config = await oneclick.exchangeJwt(jwt, region);
+    // The native side performs the JWT exchange; only the gacha token reaches this code.
+    const result = await globalThis.gf2NativeLogin(region);
+    const config = {gachaUrl: String(result?.gachaUrl || ""), accessToken: String(result?.accessToken || "")};
+    if (!oneclick.isOfficialGachaUrl(config.gachaUrl) || config.gachaUrl !== oneclick.REGIONS[region].gacha || !config.accessToken) throw new Error("登入結果格式不正確");
     if (generation !== loginGeneration || getActiveAccount().id !== accountId) throw new Error("登入已取消");
     saveConfig(config, expected);
     return tokenVault.status(accountId);

@@ -33,8 +33,21 @@ class LoginActivity : Activity() {
         @Volatile private var result: String? = null
         fun takeResult(): String? { val r = result; result = null; return r }
 
-        /** Removes all web login state (cookies, site storage, HTTP cache) except the app's own settings. */
+        /** The login page runs in its own WebView profile: deleting it removes cookies, all site storage and cache at once. */
+        private const val PROFILE = "gf2-official-login"
+        val profilesSupported: Boolean get() = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+        /** Deletes the login profile. Returns false while a login WebView still uses it (caller retries later). Main thread only. */
+        fun deleteLoginProfile(): Boolean =
+            try { androidx.webkit.ProfileStore.getInstance().deleteProfile(PROFILE); true } catch (_: IllegalStateException) { false }
+
+        /** Removes web login state. With profiles: delete the whole login profile; otherwise best-effort cleanup of the default profile. */
         fun wipeWebLoginState(context: android.content.Context) {
+            if (profilesSupported) { deleteLoginProfile(); return }
+            legacyWipe(context)
+        }
+
+        private fun legacyWipe(context: android.content.Context) {
             val cookies = CookieManager.getInstance()
             cookies.removeAllCookies { cookies.flush() }
             WebStorage.getInstance().getOrigins { origins ->
@@ -75,6 +88,7 @@ class LoginActivity : Activity() {
         view.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(v: WebView, isDialog: Boolean, userGesture: Boolean, resultMsg: Message): Boolean {
                 val child = WebView(this@LoginActivity)
+                if (profilesSupported) WebViewCompat.setProfile(child, PROFILE)
                 configure(child)
                 val dialog = Dialog(this@LoginActivity, android.R.style.Theme_DeviceDefault_Light_NoActionBar)
                 dialog.setContentView(child)
@@ -101,6 +115,7 @@ class LoginActivity : Activity() {
         bar.addView(TextView(this).apply { text = "官方登入：請選擇與遊戲內相同的登入方式；建議先關閉遊戲，登入可能讓遊戲需要重新登入"; textSize = 14f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         bar.addView(Button(this).apply { text = "取消"; setOnClickListener { finishWith(null) } })
         web = WebView(this)
+        if (profilesSupported) WebViewCompat.setProfile(web, PROFILE)   // isolated cookies / storage / cache
         configure(web)
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             bar.addView(TextView(this).apply { text = "此裝置的 WebView 版本過舊，請更新 Android System WebView" })
@@ -133,8 +148,13 @@ class LoginActivity : Activity() {
     override fun onDestroy() {
         for ((dialog, _) in popups.toList()) dialog.dismiss()
         web.destroy()
-        wipeWebLoginState(this)
         super.onDestroy()
         if (!done) result = null
+        // The profile can only be deleted once no WebView uses it any more: retry briefly after destruction.
+        val app = applicationContext
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        var tries = 0
+        fun attempt() { if (!profilesSupported) { wipeWebLoginState(app); return }; if (!deleteLoginProfile() && ++tries < 20) handler.postDelayed({ attempt() }, 250) }
+        handler.postDelayed({ attempt() }, 100)
     }
 }

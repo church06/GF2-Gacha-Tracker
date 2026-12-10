@@ -30,7 +30,7 @@ import javax.crypto.spec.SecretKeySpec
 class NativeBridge(private val host: MainActivity) {
     private val dataRoot: File = File(host.filesDir, "userdata").apply { mkdirs() }
     private val docs = ConcurrentHashMap<String, Uri>()
-    private val pool = Executors.newCachedThreadPool()
+    private val pool = Executors.newFixedThreadPool(8)
     private val activeConnections = ConcurrentHashMap<Int, HttpURLConnection>()
     private val cancelled = ConcurrentHashMap.newKeySet<Int>()
 
@@ -189,7 +189,16 @@ class NativeBridge(private val host: MainActivity) {
                 finally { activeConnections.remove(id); cancelled.remove(id) }
                 host.deliver(id, out)
             }
-            "login" -> host.runOnUiThread { host.startLogin { raw -> host.deliver(id, if (raw != null) ok(raw) else fail("ECANCELED", "已關閉登入視窗")) } }
+            // The passport JWT never reaches JavaScript: it is exchanged here and only the gacha token is returned.
+            "login" -> {
+                val region = args.optString("region", "jp")
+                host.runOnUiThread {
+                    host.startLogin { raw ->
+                        if (raw == null) host.deliver(id, fail("ECANCELED", "已關閉登入視窗"))
+                        else pool.execute { host.deliver(id, guard { exchangeLogin(raw, region) }) }
+                    }
+                }
+            }
             "pickSave" -> host.runOnUiThread { host.pickSave(args.optString("name", "export.json")) { uri -> host.deliver(id, ok(uri?.let { register(it) })) } }
             "pickOpen" -> host.runOnUiThread { host.pickOpen { uri -> host.deliver(id, ok(uri?.let { register(it) })) } }
             "openUrl" -> host.runOnUiThread {
@@ -219,16 +228,65 @@ class NativeBridge(private val host: MainActivity) {
             gameHosts.matches(host) -> if (method != "GET" && method != "POST") throw FsError("EACCES", "Method not allowed")
             host == "raw.githubusercontent.com" || host == "api.github.com" -> {
                 if (method != "GET") throw FsError("EACCES", "GitHub: GET only")
-                val path = url.path
+                val rawPath = java.net.URI(url.toString()).rawPath ?: ""
+                if (rawPath.contains("%2e", true) || rawPath.contains("%2f", true) || rawPath.contains("%5c", true) ||
+                    rawPath.split('/').any { it == ".." || it == "." }) throw FsError("EACCES", "GitHub: path not allowed")
+                val path = java.net.URI(url.toString()).normalize().path ?: ""
                 val okPath = if (host == "raw.githubusercontent.com") path.startsWith("/shrsheng/GF2-Gacha-Tracker/") else path.startsWith("/repos/shrsheng/GF2-Gacha-Tracker/")
                 if (!okPath) throw FsError("EACCES", "GitHub: path not allowed")
-                headers?.keys()?.forEach { k -> if (k.equals("Authorization", true) || k.equals("Cookie", true)) throw FsError("EACCES", "GitHub: credentials not allowed") }
+                val allowedHeaders = setOf("accept", "user-agent", "cache-control", "if-none-match")
+                headers?.keys()?.forEach { k -> if (k.lowercase() !in allowedHeaders) throw FsError("EACCES", "GitHub: header not allowed") }
             }
             else -> throw FsError("EACCES", "Host not allowed: $host")
         }
     }
 
-    private val maxBody = 50 * 1024 * 1024
+    private val maxBody = 20 * 1024 * 1024
+
+    // ---------- official login: JWT -> gacha token (native only; the JWT never reaches JavaScript) ----------
+    private val regions = setOf("jp", "kr", "asia", "intl")
+
+    private fun jwtUid(jwt: String): String? = runCatching {
+        val part = jwt.split(".")[1]
+        JSONObject(String(Base64.decode(part, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))).opt("uid")?.toString()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    private fun findJwt(account: JSONObject): String? {
+        val keys = listOf("jwt", "token", "access_token")
+        fun pick(o: JSONObject): String? = keys.firstNotNullOfOrNull { k ->
+            o.optString(k, "").takeIf { v -> v.length <= 8192 && v.count { it == '.' } == 2 && jwtUid(v) != null }
+        }
+        pick(account)?.let { return it }
+        for (k in account.keys()) account.optJSONObject(k)?.let { child -> pick(child)?.let { return it } }
+        return null
+    }
+
+    private fun exchangeLogin(raw: String, region: String): JSONObject {
+        if (region !in regions) throw FsError("EINVAL", "不支援的伺服器")
+        if (raw.length > 64 * 1024) throw FsError("EINVAL", "登入結果格式不正確")
+        val account = runCatching { JSONObject(raw) }.getOrElse { throw FsError("EINVAL", "登入結果格式不正確") }
+        val jwt = findJwt(account) ?: throw FsError("EINVAL", "登入結果中找不到通行證憑證")
+        val body = JSONObject().put("os", 3).put("game_channel_id", 10001).put("uid", jwtUid(jwt))
+            .put("game_name", "EXILIUM").put("jwt", jwt).toString()
+        val url = URL("https://gf2-zoneinfo-$region.haoplay.com/passport/xindong_login")
+        checkRequest(url, "POST", null)
+        val conn = url.openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"; conn.instanceFollowRedirects = false
+            conn.connectTimeout = 20000; conn.readTimeout = 30000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            if (status != 200) throw FsError("EIO", "換取抽卡授權失敗（HTTP $status）")
+            val data = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val token = data.optJSONObject("data")?.optString("access_token").orEmpty()
+            if (data.optInt("code", -1) != 0 || token.isEmpty()) throw FsError("EIO", "換取抽卡授權失敗（代碼 ${data.optInt("code", -1)}）")
+            return JSONObject().put("gachaUrl", "https://gf2-gacha-record-$region.haoplay.com/list").put("accessToken", token)
+        } finally { conn.disconnect() }
+    }
+
+    private fun hasLineBreak(text: String) = text.any { it == '\r' || it == '\n' }
 
     private fun http(id: Int, args: JSONObject): JSONObject {
         val method = args.optString("method", "GET").uppercase()
@@ -236,37 +294,52 @@ class NativeBridge(private val host: MainActivity) {
         val hasCredentials = headers?.keys()?.asSequence()?.any { it.equals("Authorization", true) || it.equals("Cookie", true) } == true
         // Redirects are only followed for credential-free GET requests, within the same allowlist, at most 3 hops.
         val follow = args.optString("redirect") == "follow" && method == "GET" && !hasCredentials
+        val body = if (args.isNull("body")) "" else args.optString("body", "")
+        if (body.isNotEmpty() && method == "GET") throw FsError("EACCES", "GET with a body is not allowed")
         var url = URL(args.getString("url"))
         var hops = 0
         while (true) {
-            checkRequest(url, method, headers)
-            if (cancelled.contains(id)) throw FsError("ECANCELED", "Cancelled")
+            checkRequest(url, method, headers)   // every hop is re-checked
             val conn = url.openConnection() as HttpURLConnection
             activeConnections[id] = conn
-            conn.requestMethod = method
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 20000; conn.readTimeout = 30000
-            headers?.let { h -> for (k in h.keys()) { val v = h.getString(k); if (k.any { it == '\r' || it == '\n' } || v.any { it == '\r' || it == '\n' }) throw FsError("EACCES", "Invalid header"); conn.setRequestProperty(k, v) } }
-            val body = if (args.isNull("body")) "" else args.optString("body", "")
-            if (body.isNotEmpty()) { conn.doOutput = true; conn.outputStream.use { it.write(unb64(body)) } }
-            val status = conn.responseCode
-            if (status in 300..399) {
-                val location = conn.getHeaderField("Location")
+            try {
+                // Register first, then check: a cancel arriving in between still finds and closes this connection.
+                if (cancelled.contains(id)) throw FsError("ECANCELED", "Cancelled")
+                conn.requestMethod = method
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 20000; conn.readTimeout = 30000
+                headers?.let { h ->
+                    for (k in h.keys()) {
+                        val v = h.getString(k)
+                        if (hasLineBreak(k) || hasLineBreak(v)) throw FsError("EACCES", "Invalid header")
+                        conn.setRequestProperty(k, v)
+                    }
+                }
+                if (body.isNotEmpty()) { conn.doOutput = true; conn.outputStream.use { it.write(unb64(body)) } }
+                val status = conn.responseCode
+                if (status in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    if (!follow || location == null || hops >= 3) throw FsError("EREDIRECT", "Redirect blocked")
+                    url = URL(url, location); hops++
+                    continue
+                }
+                val stream = if (status >= 400) conn.errorStream else conn.inputStream
+                val bytes = stream?.use { s ->
+                    val out = ByteArrayOutputStream(); val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = s.read(buf); if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > maxBody) throw FsError("EFBIG", "Response too large")
+                    }
+                    out.toByteArray()
+                } ?: ByteArray(0)
+                val respHeaders = JSONObject()
+                conn.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) respHeaders.put(k, v.joinToString(", ")) }
+                return JSONObject().put("status", status).put("headers", respHeaders).put("body", b64(bytes))
+            } finally {
                 conn.disconnect()
-                if (!follow || location == null || hops >= 3) throw FsError("EREDIRECT", "Redirect blocked")
-                url = URL(url, location); hops++
-                continue
+                activeConnections.remove(id, conn)
             }
-            val stream = if (status >= 400) conn.errorStream else conn.inputStream
-            val bytes = stream?.use { s ->
-                val out = ByteArrayOutputStream(); val buf = ByteArray(64 * 1024)
-                while (true) { val n = s.read(buf); if (n < 0) break; out.write(buf, 0, n); if (out.size() > maxBody) throw FsError("EFBIG", "Response too large") }
-                out.toByteArray()
-            } ?: ByteArray(0)
-            val out = JSONObject()
-            conn.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) out.put(k, v.joinToString(", ")) }
-            conn.disconnect()
-            return JSONObject().put("status", status).put("headers", out).put("body", b64(bytes))
         }
     }
 }

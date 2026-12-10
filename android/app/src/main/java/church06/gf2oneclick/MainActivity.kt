@@ -58,7 +58,10 @@ class MainActivity : Activity() {
         web.settings.allowContentAccess = false
         web.webChromeClient = WebChromeClient()   // enables alert()/confirm()
         web.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? = loader.shouldInterceptRequest(request.url)
+            // App-origin requests are answered locally only; anything not bundled gets a 404 instead of falling back to the network.
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                loader.shouldInterceptRequest(request.url)
+                    ?: if (request.url.toString().startsWith("$ORIGIN/")) WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0))) else null
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 !request.url.toString().startsWith("$ORIGIN/app/")   // never navigate away from the app
             // POST navigations skip shouldOverrideUrlLoading: stop any page that is not the app itself.

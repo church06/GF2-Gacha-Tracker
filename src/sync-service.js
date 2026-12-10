@@ -86,7 +86,7 @@ async function fetchPage({fetchImpl,url,token,poolType,next,signal,timeoutMs}) {
     });
   } catch(error) {
     if (signal?.aborted) throw new Error("已取消同步");
-    if (requestSignal.aborted) throw new Error("連線逾時，請稍後重試");
+    if (requestSignal.aborted || error?.name === "TimeoutError") throw new Error("連線逾時，請稍後重試");
     throw new Error("無法連線至抽卡紀錄服務");
   }
   if (!response.ok) {
