@@ -1,7 +1,7 @@
 {
   "name": "gf2-gacha-oneclick",
-  "version": "2.5.0-oneclick.5",
-  "description": "少女前線2：追放 抽卡統計工具（一鍵登入版，基於 shrsheng/GF2-Gacha-Tracker v2.5）",
+  "version": "2.5.0-oneclick.6",
+  "description": "少女前線2：追放 抽卡統計工具（非官方修改版：一鍵登入，基於 shrsheng/GF2-Gacha-Tracker v2.5）",
   "main": "main.js",
   "author": "LiaoSAM",
   "license": "MIT",

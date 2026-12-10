@@ -1,5 +1,7 @@
-# GF2 抽卡一鍵查看（GF2 Gacha OneClick）
+# GF2 抽卡一鍵查看（GF2 Gacha OneClick）— 非官方修改版
 
+> ⚠️ **這是非官方修改版**，不是原作者 shrsheng 發布的版本，原作者不對本版本負責；使用問題請在本倉庫回報，不要打擾原作者。
+>
 > 本專案修改自 [shrsheng/GF2-Gacha-Tracker](https://github.com/shrsheng/GF2-Gacha-Tracker) v2.5（MIT），在原版的統計介面上加入「程式內登入」，不需要手動抓包、貼上 gachaUrl 與 Authorization。與原作者、遊戲發行商（HaoPlay / 散爆 / Sunborn）及開發商（MICA Team）均無從屬關係。原版說明見下方「原版說明」。
 
 ## 致謝
