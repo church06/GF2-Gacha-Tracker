@@ -1777,7 +1777,8 @@ function getRecruitmentEventVisual(event) {
 }
 
 function getArtMetadataKey(path) {
-  if (typeof path !== "string" || !path.startsWith("file:")) return path;
+  // 桌面版下載的美術是 file: 網址；Android 版是 App 內部的 https 網址（/data/assets/）
+  if (typeof path !== "string" || !(path.startsWith("file:") || path.startsWith("https://appassets.androidplatform.net/data/"))) return path;
   const filePath = path.split(/[?#]/, 1)[0];
   const assetIndex = filePath.lastIndexOf("/assets/");
   if (assetIndex < 0) return path;

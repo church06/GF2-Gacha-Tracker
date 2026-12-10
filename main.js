@@ -1214,10 +1214,30 @@ function lockDownLoginContents(contents, onBlocked) {
   contents.on("will-redirect", guard);
   contents.on("will-frame-navigate", e => { if (!isAllowedLoginNavigation(e.url)) { e.preventDefault(); onBlocked(e.url); } });
 }
+// Android：登入頁由原生畫面開啟（同一個官方頁面），回傳帳號 JSON 後在這裡換票並寫入
+let nativeLoginBusy = false;
+async function nativeOfficialLogin(expected, region) {
+  if (nativeLoginBusy) throw new Error("登入視窗已開啟");
+  nativeLoginBusy = true;
+  const accountId = getActiveAccount().id;
+  const generation = loginGeneration;
+  try {
+    const raw = await globalThis.gf2NativeLogin();
+    if (typeof raw !== "string" || raw.length > 64 * 1024) throw new Error("登入結果格式不正確");
+    let account; try { account = JSON.parse(raw); } catch (_) { throw new Error("登入結果格式不正確"); }
+    const jwt = oneclick.findPassportJwt(account);
+    if (!jwt) throw new Error("登入結果中找不到通行證憑證");
+    const config = await oneclick.exchangeJwt(jwt, region);
+    if (generation !== loginGeneration || getActiveAccount().id !== accountId) throw new Error("登入已取消");
+    saveConfig(config, expected);
+    return tokenVault.status(accountId);
+  } finally { nativeLoginBusy = false; }
+}
 ipcMain.handle("official-login-start", (event, expected, region = "jp") => {
   assertAppSender(event);
   oneclick.regionOf(region);
   ensureDataFile();
+  if (typeof globalThis.gf2NativeLogin === "function") return nativeOfficialLogin(expected, region);
   if (officialLoginWin && !officialLoginWin.isDestroyed()) { officialLoginWin.focus(); throw new Error("登入視窗已開啟"); }
   const accountId = getActiveAccount().id;
   const generation = loginGeneration;

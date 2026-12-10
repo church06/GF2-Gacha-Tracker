@@ -16,8 +16,11 @@
     "protobufjs": "8.6.6"
   },
   "devDependencies": {
+    "buffer": "^6.0.3",
     "electron": "44.12.1",
-    "electron-builder": "26.18.1"
+    "electron-builder": "26.18.1",
+    "esbuild": "^0.28.2",
+    "path-browserify": "^1.0.1"
   },
   "build": {
     "appId": "local.gf2.gacha.oneclick",
