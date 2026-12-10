@@ -30,7 +30,9 @@ import javax.crypto.spec.SecretKeySpec
 class NativeBridge(private val host: MainActivity) {
     private val dataRoot: File = File(host.filesDir, "userdata").apply { mkdirs() }
     private val docs = ConcurrentHashMap<String, Uri>()
-    private val pool = Executors.newFixedThreadPool(4)
+    private val pool = Executors.newCachedThreadPool()
+    private val activeConnections = ConcurrentHashMap<Int, HttpURLConnection>()
+    private val cancelled = ConcurrentHashMap.newKeySet<Int>()
 
     // ---------- helpers ----------
     private fun ok(value: Any?): String = JSONObject().put("ok", true).put("value", value ?: JSONObject.NULL).toString()
@@ -91,8 +93,8 @@ class NativeBridge(private val host: MainActivity) {
         val b = resolve(to) as? Target.Data ?: throw FsError("EROFS", "Rename only in app data")
         if (!a.file.exists()) throw FsError("ENOENT", "ENOENT: $from")
         b.file.parentFile?.mkdirs()
-        if (b.file.exists() && b.file.isFile) b.file.delete()
-        if (!a.file.renameTo(b.file)) throw FsError("EIO", "Rename failed")
+        // Atomic replace (same filesystem): the target is never missing in between.
+        java.nio.file.Files.move(a.file.toPath(), b.file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         null
     }
 
@@ -179,7 +181,14 @@ class NativeBridge(private val host: MainActivity) {
     @JavascriptInterface fun callAsync(id: Int, method: String, payload: String) {
         val args = runCatching { JSONObject(payload) }.getOrDefault(JSONObject())
         when (method) {
-            "http" -> pool.execute { host.deliver(id, guard { http(args) }) }
+            "http" -> pool.execute {
+                val out = try { ok(http(id, args)) }
+                    catch (e: java.net.SocketTimeoutException) { fail("ETIMEDOUT", "連線逾時") }
+                    catch (e: FsError) { fail(e.code, e.message) }
+                    catch (e: Exception) { fail(if (cancelled.contains(id)) "ECANCELED" else "EIO", e.message) }
+                finally { activeConnections.remove(id); cancelled.remove(id) }
+                host.deliver(id, out)
+            }
             "login" -> host.runOnUiThread { host.startLogin { raw -> host.deliver(id, if (raw != null) ok(raw) else fail("ECANCELED", "已關閉登入視窗")) } }
             "pickSave" -> host.runOnUiThread { host.pickSave(args.optString("name", "export.json")) { uri -> host.deliver(id, ok(uri?.let { register(it) })) } }
             "pickOpen" -> host.runOnUiThread { host.pickOpen { uri -> host.deliver(id, ok(uri?.let { register(it) })) } }
@@ -194,26 +203,70 @@ class NativeBridge(private val host: MainActivity) {
 
     private fun register(uri: Uri): String { val key = "saf:" + java.util.UUID.randomUUID(); docs[key] = uri; return key }
 
-    // Only official game / passport endpoints and the GitHub data source may be contacted.
-    private val allowedHosts = Regex("^(?:[a-z0-9-]+\\.)*(?:haoplay\\.com|17996api\\.net|17996api\\.com|sunborngame\\.com|raw\\.githubusercontent\\.com|api\\.github\\.com)$")
+    @JavascriptInterface fun cancelAsync(id: Int) {
+        cancelled.add(id)
+        activeConnections.remove(id)?.let { c -> pool.execute { runCatching { c.disconnect() } } }
+    }
 
-    private fun http(args: JSONObject): JSONObject {
-        val url = URL(args.getString("url"))
-        if (url.protocol != "https" || !allowedHosts.matches(url.host.lowercase()) || url.userInfo != null) throw FsError("EACCES", "Host not allowed: ${url.host}")
-        val conn = url.openConnection() as HttpURLConnection
-        conn.requestMethod = args.optString("method", "GET")
-        conn.instanceFollowRedirects = false   // redirects are never followed with credentials
-        conn.connectTimeout = 20000; conn.readTimeout = 30000
-        args.optJSONObject("headers")?.let { h -> for (k in h.keys()) conn.setRequestProperty(k, h.getString(k)) }
-        val body = args.optString("body", "")
-        if (body.isNotEmpty() && !args.isNull("body")) { conn.doOutput = true; conn.outputStream.use { it.write(unb64(body)) } }
-        val status = conn.responseCode
-        if (status in 300..399 && args.optString("redirect") == "error") throw FsError("EREDIRECT", "Redirect blocked")
-        val stream = if (status >= 400) conn.errorStream else conn.inputStream
-        val bytes = stream?.use { s -> ByteArrayOutputStream().also { s.copyTo(it) }.toByteArray() } ?: ByteArray(0)
-        val headers = JSONObject()
-        conn.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) headers.put(k, v.joinToString(", ")) }
-        conn.disconnect()
-        return JSONObject().put("status", status).put("headers", headers).put("body", b64(bytes))
+    // Which requests may leave the app, per host:
+    //  - game / passport hosts: GET or POST (login, token exchange, gacha records)
+    //  - GitHub (data tables and artwork of the original project): GET only, original repository only, no credentials
+    private val gameHosts = Regex("""^(?:[a-z0-9-]+\.)*(?:haoplay\.com|17996api\.net|17996api\.com|sunborngame\.com)$""")
+    private fun checkRequest(url: URL, method: String, headers: JSONObject?) {
+        if (url.protocol != "https" || url.userInfo != null || (url.port != -1 && url.port != 443)) throw FsError("EACCES", "Only https on the default port")
+        val host = url.host.lowercase()
+        when {
+            gameHosts.matches(host) -> if (method != "GET" && method != "POST") throw FsError("EACCES", "Method not allowed")
+            host == "raw.githubusercontent.com" || host == "api.github.com" -> {
+                if (method != "GET") throw FsError("EACCES", "GitHub: GET only")
+                val path = url.path
+                val okPath = if (host == "raw.githubusercontent.com") path.startsWith("/shrsheng/GF2-Gacha-Tracker/") else path.startsWith("/repos/shrsheng/GF2-Gacha-Tracker/")
+                if (!okPath) throw FsError("EACCES", "GitHub: path not allowed")
+                headers?.keys()?.forEach { k -> if (k.equals("Authorization", true) || k.equals("Cookie", true)) throw FsError("EACCES", "GitHub: credentials not allowed") }
+            }
+            else -> throw FsError("EACCES", "Host not allowed: $host")
+        }
+    }
+
+    private val maxBody = 50 * 1024 * 1024
+
+    private fun http(id: Int, args: JSONObject): JSONObject {
+        val method = args.optString("method", "GET").uppercase()
+        val headers = args.optJSONObject("headers")
+        val hasCredentials = headers?.keys()?.asSequence()?.any { it.equals("Authorization", true) || it.equals("Cookie", true) } == true
+        // Redirects are only followed for credential-free GET requests, within the same allowlist, at most 3 hops.
+        val follow = args.optString("redirect") == "follow" && method == "GET" && !hasCredentials
+        var url = URL(args.getString("url"))
+        var hops = 0
+        while (true) {
+            checkRequest(url, method, headers)
+            if (cancelled.contains(id)) throw FsError("ECANCELED", "Cancelled")
+            val conn = url.openConnection() as HttpURLConnection
+            activeConnections[id] = conn
+            conn.requestMethod = method
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 20000; conn.readTimeout = 30000
+            headers?.let { h -> for (k in h.keys()) { val v = h.getString(k); if (k.any { it == '\r' || it == '\n' } || v.any { it == '\r' || it == '\n' }) throw FsError("EACCES", "Invalid header"); conn.setRequestProperty(k, v) } }
+            val body = if (args.isNull("body")) "" else args.optString("body", "")
+            if (body.isNotEmpty()) { conn.doOutput = true; conn.outputStream.use { it.write(unb64(body)) } }
+            val status = conn.responseCode
+            if (status in 300..399) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (!follow || location == null || hops >= 3) throw FsError("EREDIRECT", "Redirect blocked")
+                url = URL(url, location); hops++
+                continue
+            }
+            val stream = if (status >= 400) conn.errorStream else conn.inputStream
+            val bytes = stream?.use { s ->
+                val out = ByteArrayOutputStream(); val buf = ByteArray(64 * 1024)
+                while (true) { val n = s.read(buf); if (n < 0) break; out.write(buf, 0, n); if (out.size() > maxBody) throw FsError("EFBIG", "Response too large") }
+                out.toByteArray()
+            } ?: ByteArray(0)
+            val out = JSONObject()
+            conn.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) out.put(k, v.joinToString(", ")) }
+            conn.disconnect()
+            return JSONObject().put("status", status).put("headers", out).put("body", b64(bytes))
+        }
     }
 }

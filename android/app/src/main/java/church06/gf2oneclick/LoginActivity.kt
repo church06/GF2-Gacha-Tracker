@@ -32,6 +32,16 @@ class LoginActivity : Activity() {
         private val ALLOWED = Regex("^(?:[a-z0-9-]+\\.)*(?:17996cdn\\.net|17996cdn\\.com|17995cdn\\.com|17996api\\.net|17996api\\.com|haoplay\\.com|weplaysoft\\.com|google\\.com|gstatic\\.com|googleusercontent\\.com|googleapis\\.com|youtube\\.com|apple\\.com|cdn-apple\\.com|facebook\\.com|fbcdn\\.net)$|^(?:[a-z0-9-]+\\.)*google\\.(?:[a-z]{2,3}|co\\.[a-z]{2}|com\\.[a-z]{2})$")
         @Volatile private var result: String? = null
         fun takeResult(): String? { val r = result; result = null; return r }
+
+        /** Removes all web login state (cookies, site storage, HTTP cache) except the app's own settings. */
+        fun wipeWebLoginState(context: android.content.Context) {
+            val cookies = CookieManager.getInstance()
+            cookies.removeAllCookies { cookies.flush() }
+            WebStorage.getInstance().getOrigins { origins ->
+                for (o in origins.keys) { val origin = o.toString(); if (!origin.startsWith(MainActivity.ORIGIN)) WebStorage.getInstance().deleteOrigin(origin) }
+            }
+            runCatching { WebView(context).apply { clearCache(true); destroy() } }
+        }
     }
 
     private lateinit var web: WebView
@@ -70,6 +80,7 @@ class LoginActivity : Activity() {
                 dialog.setContentView(child)
                 child.webChromeClient = object : WebChromeClient() {
                     override fun onCloseWindow(w: WebView) { dialog.dismiss() }
+                    override fun onPermissionRequest(request: android.webkit.PermissionRequest) { request.deny() }
                 }
                 dialog.setOnDismissListener { child.destroy(); popups.removeAll { it.first === dialog } }
                 popups += dialog to child
@@ -84,9 +95,10 @@ class LoginActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        wipeWebLoginState(this)   // start every login from a clean state
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(24, 8, 8, 8) }
-        bar.addView(TextView(this).apply { text = "官方登入（請選擇與遊戲內相同的登入方式）"; textSize = 15f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(TextView(this).apply { text = "官方登入：請選擇與遊戲內相同的登入方式；建議先關閉遊戲，登入可能讓遊戲需要重新登入"; textSize = 14f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         bar.addView(Button(this).apply { text = "取消"; setOnClickListener { finishWith(null) } })
         web = WebView(this)
         configure(web)
@@ -114,17 +126,14 @@ class LoginActivity : Activity() {
         done = true
         result = raw?.takeIf { it.length <= 64 * 1024 }
         setResult(if (result != null) RESULT_OK else RESULT_CANCELED)
+        wipeWebLoginState(this)   // do not rely on onDestroy alone (the process may be killed)
         finish()
     }
 
     override fun onDestroy() {
         for ((dialog, _) in popups.toList()) dialog.dismiss()
         web.destroy()
-        // Wipe login cookies / storage of every origin except the app itself (its own settings live there).
-        CookieManager.getInstance().removeAllCookies(null)
-        WebStorage.getInstance().getOrigins { origins ->
-            for (o in origins.keys) { val origin = o.toString(); if (!origin.startsWith(MainActivity.ORIGIN)) WebStorage.getInstance().deleteOrigin(origin) }
-        }
+        wipeWebLoginState(this)
         super.onDestroy()
         if (!done) result = null
     }

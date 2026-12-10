@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LoginActivity.wipeWebLoginState(this)   // clear anything a killed login session may have left behind
         val userAssets = File(filesDir, "userdata/data/assets").canonicalFile
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/app/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -43,8 +44,8 @@ class MainActivity : Activity() {
             .addPathHandler("/data/data/assets/") { path ->
                 val file = File(userAssets, path).canonicalFile
                 val ext = file.extension.lowercase()
-                if (!file.path.startsWith(userAssets.path + File.separator) || !file.isFile || ext !in setOf("png", "webp", "jpg", "jpeg", "gif", "svg")) null
-                else WebResourceResponse(if (ext == "svg") "image/svg+xml" else "image/$ext".replace("jpg", "jpeg"), null, FileInputStream(file))
+                if (!file.path.startsWith(userAssets.path + File.separator) || !file.isFile || ext !in setOf("png", "webp", "jpg", "jpeg")) null
+                else WebResourceResponse(if (ext == "jpg") "image/jpeg" else "image/$ext", null, FileInputStream(file))
             }
             .build()
 
@@ -60,6 +61,10 @@ class MainActivity : Activity() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? = loader.shouldInterceptRequest(request.url)
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 !request.url.toString().startsWith("$ORIGIN/app/")   // never navigate away from the app
+            // POST navigations skip shouldOverrideUrlLoading: stop any page that is not the app itself.
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                if (url != null && !url.startsWith("$ORIGIN/app/")) { view.stopLoading(); view.loadUrl("$ORIGIN/app/src/index.html") }
+            }
         }
         bridge = NativeBridge(this)
         web.addJavascriptInterface(bridge, "GF2Native")
@@ -91,12 +96,14 @@ class MainActivity : Activity() {
     }
 
     fun pickSave(name: String, callback: (Uri?) -> Unit) {
+        if (docCallback != null) { callback(null); return }
         docCallback = callback
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, name)
         @Suppress("DEPRECATION") startActivityForResult(intent, REQ_SAVE)
     }
 
     fun pickOpen(callback: (Uri?) -> Unit) {
+        if (docCallback != null) { callback(null); return }
         docCallback = callback
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
         @Suppress("DEPRECATION") startActivityForResult(intent, REQ_OPEN)

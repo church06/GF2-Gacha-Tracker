@@ -20,23 +20,16 @@ function headersToObject(headers) {
   return out;
 }
 
-function abortError(signal) {
-  const reason = signal?.reason;
-  if (reason instanceof Error) return reason;
-  return new DOMException("The operation was aborted.", "AbortError");
-}
-
 globalThis.fetch = async function nativeFetch(input, init = {}) {
   const url = String(input?.url || input);
   if (url.startsWith(location.origin + "/")) return originalFetch(input, init);
   const signal = init.signal;
-  if (signal?.aborted) throw abortError(signal);
   const headers = headersToObject(init.headers);
   if (init.body instanceof URLSearchParams && !Object.keys(headers).some(k => k.toLowerCase() === "content-type")) {
     headers["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
   }
-  const request = callAsync("http", {url, method: init.method || "GET", headers, body: bodyToBase64(init.body), redirect: init.redirect || "follow"});
-  const result = await (signal ? Promise.race([request, new Promise((_, reject) => signal.addEventListener("abort", () => reject(abortError(signal)), {once: true}))]) : request);
+  // Aborting (cancel / timeout) closes the native connection as well.
+  const result = await callAsync("http", {url, method: init.method || "GET", headers, body: bodyToBase64(init.body), redirect: init.redirect || "follow"}, signal);
   const bytes = Buffer.from(result.body || "", "base64");
   const lower = Object.fromEntries(Object.entries(result.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
   return {

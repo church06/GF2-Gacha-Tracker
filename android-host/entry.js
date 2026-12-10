@@ -4,7 +4,7 @@ require("./fetch");
 const {callAsync} = require("./native");
 
 // Official login is handled by a native activity that loads the same HaoPlay page; it returns the raw account JSON.
-globalThis.gf2NativeLogin = () => callAsync("login", {});
+Object.defineProperty(globalThis, "gf2NativeLogin", {value: () => callAsync("login", {}), enumerable: false, writable: false, configurable: false});
 
 require("../preload.js");
 require("../main.js");
