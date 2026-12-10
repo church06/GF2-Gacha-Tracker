@@ -23,7 +23,7 @@ let requestDelay=0,maxInflight=0;
 let failurePool=null, failureKind=null, pausePool=null, resume, failRenameTo=null;
 const rows=new Map();
 const event={sender:{isDestroyed:()=>false,send(){}}};
-const syntheticUrl="https://gf2-gacha-record-asia.haoplay.com/synthetic";
+const syntheticUrl="https://gf2-gacha-record-asia.haoplay.com/list";
 const itemMap=require("../itemMap.json");
 function remote(index,base=1787702400){
   return {pool_id:236001,item_id:index%10===0?"1074":"1027",gacha_timestamp:base-Math.floor(index/10),item_num:1};
@@ -198,7 +198,7 @@ try {
   console.log(`Renewed authorization: ${renewed.pages} pages, ${renewed.elapsedMs} ms vs ordinary ${ordinary.elapsedMs} ms`);
   requestDelay=0;
 
-  call("save-config",{gachaUrl:syntheticUrl+"-same-region"},expected());
+  call("save-config",{gachaUrl:syntheticUrl+"?game_channel_id=10001"},expected());
   const newEndpoint=await sync("quick");
   assert.equal(newEndpoint.verification.status,"verified-history");
   assert.equal(newEndpoint.pages,ordinary.pages,"same region URL change can revalidate the previous anchors");
@@ -476,7 +476,7 @@ try {
   assert.equal(new Set(requested.map(p=>`${p.type}:${p.start}`)).size,requested.length);
   assert.deepEqual(plain(checkRecords()),bufferRecords);
   console.log(`400 new pulls after renewal: ${buffered.pages} unique page requests, ${buffered.reusedPages} reused pages`);
-  call("save-config",{gachaUrl:"https://gf2-gacha-record-jp.haoplay.com/synthetic"},expected());
+  call("save-config",{gachaUrl:"https://gf2-gacha-record-jp.haoplay.com/list"},expected());
   const changedRegion=await sync("quick");
   assert.equal(changedRegion.stopReason.kind,"identity-verification");
   assert.equal(changedRegion.pages,0,"a different region cannot reuse the previous account anchors");

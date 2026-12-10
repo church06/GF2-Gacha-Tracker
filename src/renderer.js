@@ -4501,6 +4501,29 @@ async function refreshLoginRegion() {
     if (hit) key = hit.key;
   } catch (_) {}
   if (loginRegions.some(r => r.key === key)) select.value = key;
+  // 國服 / Sunborn 海外服帳號不能用官方登入，提示改用日誌匯入
+  const hint = document.getElementById("regionHint");
+  let host = "";
+  try { const config = await window.gf2API.loadConfig(); host = config.gachaUrl ? new URL(config.gachaUrl).hostname : ""; } catch (_) {}
+  const sunborn = host.endsWith(".sunborngame.com");
+  hint.textContent = sunborn ? "目前帳號是國服／海外服，請用下方「從遊戲日誌匯入」" : "";
+  hint.classList.toggle("hidden", !sunborn);
+}
+
+// 目前帳號已有紀錄、又選了不同伺服器時，先確認（避免覆蓋原本的同步設定）
+async function confirmRegionChange() {
+  const config = await window.gf2API.loadConfig();
+  if (!config.gachaUrl) return true;
+  const records = await window.gf2API.loadRecords();
+  if (!records.length) return true;
+  const target = loginRegions.find(r => r.key === currentLoginRegion());
+  let host = ""; try { host = new URL(config.gachaUrl).hostname; } catch (_) {}
+  if (!target || new URL(target.gacha).hostname === host) return true;
+  return confirm(`目前帳號的紀錄來自 ${host}，你選的是「${target.label}」。
+
+換伺服器會覆蓋這個帳號的同步設定。建議先用左上角帳號選單新增一個帳號，再登入另一個伺服器。
+
+仍要繼續嗎？`);
 }
 
 // ---------- 一鍵版：信箱驗證碼登入 ----------
@@ -4544,6 +4567,7 @@ async function refreshLoginStatus() {
   const doLogin = () => runAccountOperation(async () => {
     const code = codeInput.value;
     codeInput.value = "";
+    if (!(await confirmRegionChange())) return;
     await window.gf2API.emailLoginVerify(code, accountContext, currentLoginRegion());
     await loadRecords();
     await loadConfigToUI();
@@ -4565,6 +4589,7 @@ async function refreshLoginStatus() {
     setTimeout(() => document.getElementById("realSyncBtn").click(), 0);
   }));
   document.getElementById("officialLoginBtn").addEventListener("click", () => runAccountOperation(async () => {
+    if (!(await confirmRegionChange())) return;
     setSyncStatus("已開啟官方登入視窗，請在視窗中登入…");
     try {
       await window.gf2API.officialLogin(accountContext, currentLoginRegion());

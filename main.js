@@ -514,9 +514,9 @@ function saveConfig(config, expected) {
   // 一鍵版：只保留已知欄位，網址去掉查詢字串與片段，避免把夾帶的授權串存進設定
   // 查詢字串只保留官方網址用到的鍵（海外 / 國服日誌裡的網址會帶這些），其餘丟棄
   const keptQuery = new URLSearchParams();
-  for (const key of ["game_channel_id", "type_id", "u"]) {
+  for (const [key, pattern] of [["game_channel_id", /^\d{1,16}$/], ["type_id", /^\d{1,16}$/], ["u", /^[^\s]{1,128}$/]]) {
     const value = syncUrl.searchParams.get(key);
-    if (value !== null && value.length <= 128) keptQuery.set(key, value);
+    if (value !== null && pattern.test(value)) keptQuery.set(key, value);
   }
   const query = keptQuery.toString();
   account.config = {gachaUrl: syncUrl.origin + syncUrl.pathname + (query ? `?${query}` : ""), accessToken: nextConfig.accessToken.trim()};
@@ -1181,8 +1181,8 @@ ipcMain.handle("email-login-send", async (event, email) => {
   return true;
 });
 ipcMain.handle("email-login-verify", async (event, code, expected, region = "jp") => {
-  oneclick.regionOf(region);
   assertAppSender(event);
+  oneclick.regionOf(region);
   ensureDataFile();
   const generation = loginGeneration;
   const config = await emailLogin.verify(code, getActiveAccount().id, region);
@@ -1215,8 +1215,8 @@ function lockDownLoginContents(contents, onBlocked) {
   contents.on("will-frame-navigate", e => { if (!isAllowedLoginNavigation(e.url)) { e.preventDefault(); onBlocked(e.url); } });
 }
 ipcMain.handle("official-login-start", (event, expected, region = "jp") => {
-  oneclick.regionOf(region);
   assertAppSender(event);
+  oneclick.regionOf(region);
   ensureDataFile();
   if (officialLoginWin && !officialLoginWin.isDestroyed()) { officialLoginWin.focus(); throw new Error("登入視窗已開啟"); }
   const accountId = getActiveAccount().id;
@@ -1297,30 +1297,42 @@ ipcMain.handle("official-login-start", (event, expected, region = "jp") => {
   });
 });
 // ---------- 一鍵版：從遊戲日誌匯入（國服 / Sunborn 海外服） ----------
-ipcMain.handle("import-game-log", (event, expected) => {
+ipcMain.handle("import-game-log", async (event, expected) => {
   assertAppSender(event);
   ensureDataFile();
   const base = path.join(app.getPath("home"), "AppData", "LocalLow", "SunBorn");
+  const TAIL = 32 * 1024 * 1024;   // 只讀檔尾 32 MB：只需要最新一筆
   const candidates = [];
   for (const game of ["EXILIUM", "少女前线2：追放"]) {
     for (const name of ["Player.log", "Player-prev.log"]) {
       const file = path.join(base, game, name);
-      try { const stat = fs.statSync(file); if (stat.isFile() && stat.size < 512 * 1024 * 1024) candidates.push({file, mtime: stat.mtimeMs}); } catch (_) {}
+      try { const stat = await fs.promises.stat(file); if (stat.isFile()) candidates.push({file, mtime: stat.mtimeMs, size: stat.size}); } catch (_) {}
     }
   }
   if (!candidates.length) throw new Error("找不到遊戲日誌。請先開啟遊戲，進入「採購 → 記錄」頁後再試");
   candidates.sort((a, b) => b.mtime - a.mtime);
-  for (const {file} of candidates) {
-    let text; try { text = fs.readFileSync(file, "utf8"); } catch (_) { continue; }
+  let sawExpired = false;
+  for (const {file, size} of candidates) {
+    let text = "";
+    try {
+      const handle = await fs.promises.open(file, "r");
+      try {
+        const length = Math.min(size, TAIL);
+        const buffer = Buffer.alloc(length);
+        await handle.read(buffer, 0, length, size - length);
+        text = buffer.toString("utf8");
+      } finally { await handle.close(); }
+    } catch (_) { continue; }
     const found = oneclick.extractFromGameLog(text);
-    text = null;
+    text = "";
     if (!found) continue;
-    if (!oneclick.isOfficialGachaUrl(found.gachaUrl)) throw new Error("日誌中的抽卡網址不是官方服務，已拒絕");
+    if (!oneclick.isOfficialGachaUrl(found.gachaUrl)) continue;
     const exp = oneclick.tokenExpiresAt(found.accessToken);
-    if (exp !== null && exp < Date.now() + 5 * 60 * 1000) throw new Error("日誌中的授權已過期。請重新開啟遊戲並進入「採購 → 記錄」頁後再試");
+    if (exp !== null && exp < Date.now() + 5 * 60 * 1000) { sawExpired = true; continue; }
     saveConfig(found, expected);
     return tokenVault.status(getActiveAccount().id);
   }
+  if (sawExpired) throw new Error("日誌中的授權已過期。請重新開啟遊戲並進入「採購 → 記錄」頁後再試");
   throw new Error("日誌中沒有找到抽卡網址與授權（日服遊戲不會寫入，請改用「官方登入」）。其他伺服器請先進入「採購 → 記錄」頁後再試");
 });
 ipcMain.handle("list-regions", () => Object.entries(oneclick.REGIONS).map(([key, r]) => ({key, label: r.label, verified: r.verified, gacha: r.gacha})));
@@ -1335,7 +1347,9 @@ ipcMain.handle("clear-login", (event) => {
   assertNoSync();
   loginGeneration++;
   const store = loadAccountStore();
-  store.accounts.forEach(account => { account.config = {...(account.config || {}), accessToken: ""}; });
+  // 清除授權，並從網址移除 u（海外服為帳號信箱）
+  const withoutUser = url => { try { const u = new URL(url); u.searchParams.delete("u"); return u.href; } catch (_) { return url || ""; } };
+  store.accounts.forEach(account => { account.config = {...(account.config || {}), gachaUrl: withoutUser(account.config?.gachaUrl), accessToken: ""}; });
   saveAccountStoreAndMirror(store);
   tokenVault.clearAll();
   emailLogin.pending = null;

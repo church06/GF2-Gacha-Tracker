@@ -33,7 +33,7 @@ const OFFICIAL_GACHA_HOSTS = new Set([
 function isOfficialGachaUrl(value) {
   try {
     const u = new URL(value);
-    return u.protocol === "https:" && OFFICIAL_GACHA_HOSTS.has(u.hostname) &&
+    return u.protocol === "https:" && OFFICIAL_GACHA_HOSTS.has(u.hostname) && u.pathname === "/list" &&
       !u.username && !u.password && (u.port === "" || u.port === "443");
   } catch (_) { return false; }
 }
@@ -241,11 +241,28 @@ function stripTokens(store) {
 // ---------- 從遊戲日誌匯入（國服 / Sunborn 海外服的遊戲會把抽卡網址與授權寫進 Player.log） ----------
 // 只讀本機檔案，不登入、不會擠掉遊戲。回傳最新一筆「網址 + 授權」，不輸出任何內容到日誌。
 function extractFromGameLog(text) {
-  const last = (re) => { let m, hit = null; re.lastIndex = 0; while ((m = re.exec(text))) hit = m[1]; return hit; };
-  const url = last(/"k":"gacha_record_url","v":"([^"]{1,512})"/g) || last(/"gacha_record_url":"([^"]{1,512})"/g);
-  const token = last(/"access_token":"([^"]{16,4096})"/g);
-  if (!url || !token) return null;
-  return { gachaUrl: url.split("\\/").join("/"), accessToken: token };   // JSON 轉義的 \/ → /
+  // 以「最後一個抽卡網址」為錨點，只在它附近找授權，避免拿到別的服務或別的帳號的 access_token。
+  const urlPatterns = [/"k":"gacha_record_url","v":"([^"]{1,512})"/g, /"gacha_record_url":"([^"]{1,512})"/g];
+  let anchor = null;
+  for (const re of urlPatterns) {
+    let m; re.lastIndex = 0;
+    while ((m = re.exec(text))) if (!anchor || m.index > anchor.index) anchor = { index: m.index, url: m[1] };
+  }
+  if (!anchor) return null;
+  const WINDOW = 256 * 1024;   // 錨點前後各 256 KB
+  const from = Math.max(0, anchor.index - WINDOW), to = Math.min(text.length, anchor.index + WINDOW);
+  const slice = text.slice(from, to);
+  const tokenRe = /"access_token":"([^"]{16,4096})"/g;
+  let best = null, m;
+  while ((m = tokenRe.exec(slice))) {
+    // 只接受遊戲授權的格式：<base64 JSON，含 expires>.<簽名>
+    if (tokenExpiresAt(m[1]) === null) continue;
+    const distance = Math.abs(from + m.index - anchor.index);
+    if (!best || distance < best.distance) best = { token: m[1], distance };
+  }
+  if (!best) return null;
+  const SLASH = String.fromCharCode(92) + "/";   // JSON 轉義的 \/
+  return { gachaUrl: anchor.url.split(SLASH).join("/"), accessToken: best.token };
 }
 
 module.exports = { REGIONS, regionOf, extractFromGameLog, exchangeJwt, findPassportJwt, OFFICIAL_LOGIN_URL, LOGIN_APP_ID, EmailLogin, TokenVault, stripTokens, isOfficialGachaUrl, JP_GACHA_URL, tokenExpiresAt };
