@@ -1,3 +1,47 @@
+# GF2 抽卡一鍵查看（GF2 Gacha OneClick）
+
+> 本專案修改自 [shrsheng/GF2-Gacha-Tracker](https://github.com/shrsheng/GF2-Gacha-Tracker) v2.5（MIT），在原版的統計介面上加入「程式內登入」，不需要手動抓包、貼上 gachaUrl 與 Authorization。與原作者、遊戲發行商（HaoPlay / 散爆 / Sunborn）及開發商（MICA Team）均無從屬關係。原版說明見下方「原版說明」。
+
+## 與原版的差異
+
+| 功能 | 說明 |
+|---|---|
+| 官方登入視窗 | 在程式內開啟 HaoPlay 官方登入頁（與遊戲內相同，可選 Google / Apple / 信箱），登入後自動取得抽卡授權並同步 |
+| 選擇伺服器 | 日服（已實測）；韓服、台港澳服、國際服（HaoPlay）為**測試中** |
+| 從遊戲日誌匯入 | 給 Sunborn 海外服等會把抽卡網址與授權寫進 `Player.log` 的伺服器使用：先在遊戲中打開「採購 → 記錄」，再按此鈕。不登入、不會擠掉遊戲（**測試中**） |
+| 信箱驗證碼登入 | 備用方式。注意：同一信箱的 Google 登入與信箱登入可能是**不同帳號**，請用與遊戲內相同的登入方式 |
+| 免安裝 | 打包為單一可攜式 exe |
+
+## 安全設計
+
+- 抽卡授權只以 Windows 加密（Electron safeStorage / DPAPI）保存在 `%APPDATA%\GF2GachaOneClick\data\session.bin`，綁定本機與目前 Windows 帳戶；可取消「記住登入」改為只存在記憶體。設定檔、備份與匯出檔都不含授權。
+- 登入取得的通行證憑證（jwt）換成抽卡授權後立即丟棄，不寫入磁碟。
+- 官方登入視窗使用每次全新的記憶體 session（不落盤），只允許前往白名單網域，拒絕下載與權限請求。
+- 授權只會送往官方抽卡紀錄網域（精確主機白名單、HTTPS、`/list` 路徑），不跟隨重新導向。
+- 停用原版的「更新至上游版本」提示；資料表更新只接受 raw.githubusercontent.com。
+- exe 不含任何使用者資料，可直接分享；每位使用者用自己的帳號登入。
+
+## 注意
+
+- 授權由伺服器設定約 7 天到期，到期後重新登入即可。
+- 用本工具登入會簽發新的授權，可能讓遊戲需要重新登入；建議不玩的時候再更新紀錄。
+- 使用第三方工具可能違反遊戲使用者協議，請自行評估；請低頻使用。
+- exe 未做數位簽章，Windows 可能提示「已保護你的電腦」，點「更多資訊 → 仍要執行」。
+
+## 開發與打包
+
+```
+npm ci
+npm test
+npx electron-builder --win portable --x64
+```
+
+產物在 `dist\`。主要改動：`main.js`、`preload.js`、`src/oneclick-auth.js`、`src/login-preload.js`、`src/renderer.js`、`src/index.html`、`src/style.css`；完整差異可用 `git diff v2.5..HEAD` 查看。
+
+---
+
+# 原版說明
+
 # GF2 Gacha Tracker
 
 《少女前線 2：追放》本地抽卡紀錄與統計工具。
@@ -345,6 +389,6 @@ GitHub Actions 每天台灣時間 09:17 執行「卡池資料每日巡檢」，�
 
 ## 授權與素材聲明
 
-本專案程式碼依 `package.json` 所示採 MIT License。
+本專案程式碼採 MIT License（見 `LICENSE`）。
 
 《少女前線 2：追放》名稱、角色、武器與相關美術素材之權利歸原權利人所有。本專案僅作為非營利玩家工具使用。
