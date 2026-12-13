@@ -2858,6 +2858,11 @@ async function loadRecords() {
     if(accountContext?.accountId!==snapshot.accountId || accountContext?.revision!==snapshot.revision) hideSyncIdentityActions();
     if(accountContext?.accountId!==snapshot.accountId){
       pendingRecordFocusId=null;
+      // 換帳號時清掉上一個帳號的篩選與搜尋，避免把新帳號的列表篩成空白
+      currentPoolFilter="全部"; currentRarityFilter="全部"; currentRecordSearch=""; currentRecordPage=1;
+      for (const [id,value] of [["recordPoolFilter","全部"],["recordRarityFilter","全部"],["recordSearchInput",""]]) {
+        const control=document.getElementById(id); if(control) control.value=value;
+      }
       recruitmentAnalysisState.selectedEventId=null;
       recruitmentAnalysisState.selectedPeriodKey=null;
       setSyncStatus("尚未同步此帳號");
@@ -2898,7 +2903,9 @@ async function loadConfigToUI() {
     accessTokenInput.placeholder = "已儲存 Authorization；需更新時重新貼上";
   }
 
-  if (config.gachaUrl && config.hasAccessToken) {
+  if (config.credentialRejected) {
+    configStatus.textContent = "登入授權已失效，請確認伺服器後按「官方登入」重新登入。";
+  } else if (config.gachaUrl && config.hasAccessToken) {
     configStatus.textContent = config.verificationRequired?"同步資訊已更新，下次同步將核對帳號。":"已儲存同步資訊，可直接更新資料。";
   } else if (config.gachaUrl) {
     configStatus.textContent = "已儲存 gachaUrl，尚未儲存 Authorization。";
@@ -2910,6 +2917,25 @@ async function loadConfigToUI() {
     if (typeof refreshLoginRegion === "function") refreshLoginRegion().catch(() => {});
     if (typeof refreshLoginStatus === "function") refreshLoginStatus();
   }, 0);
+}
+
+// 切換或新增帳號後：尚未登入（或授權失效）就打開登入面板；已登入但本機沒有紀錄就自動更新一次。
+// 綁定當下的帳號，等帳號操作鎖釋放後再執行，避免延遲動作落到另一個帳號。
+function afterAccountChanged() {
+  const target = accountContext ? accountContext.accountId : null;
+  const run = async () => {
+    if (accountOperationBusy) { setTimeout(run, 200); return; }
+    if (!target || accountContext?.accountId !== target) return;
+    const status = typeof refreshLoginStatus === "function" ? await refreshLoginStatus() : null;
+    if (!status || accountContext?.accountId !== target) return;
+    if (!status.loggedIn) {
+      document.getElementById("syncSettingPanel").classList.remove("hidden");
+      setSyncStatus(status.rejected ? "這個帳號的登入授權已失效，請確認伺服器後按「官方登入」重新登入。" : "這個帳號尚未登入：請確認伺服器後按「官方登入」。");
+      return;
+    }
+    if (Array.isArray(rawRecords) && rawRecords.length === 0) document.getElementById("realSyncBtn").click();
+  };
+  setTimeout(run, 0);
 }
 
 async function refreshAccountSwitcher() {
@@ -2940,6 +2966,7 @@ async function refreshAccountSwitcher() {
       await loadConfigToUI();
       await refreshAccountSwitcher();
       closeAccountModal();
+      afterAccountChanged();
     }));
     item.querySelector(".account-edit-btn").addEventListener("click", event => {
       event.preventDefault();
@@ -2957,6 +2984,7 @@ async function refreshAccountSwitcher() {
           document.getElementById("recordPoolFilter").value = "全部";
           await loadRecords();
           await loadConfigToUI();
+          afterAccountChanged();
         }
         await refreshAccountSwitcher();
         resetAccountEditor();
@@ -3252,6 +3280,7 @@ bindAccountAction("createAccountBtn", async () => {
     await refreshAccountSwitcher();
     resetAccountEditor();
     document.getElementById("accountEditorStatus").textContent = "帳號已建立並切換，可繼續輸入下一組帳號。";
+    afterAccountChanged();
   } catch (error) {
     alert(`建立帳號失敗：${error.message}`);
   }
@@ -3662,6 +3691,26 @@ document.getElementById("emptyClearFiltersBtn").addEventListener("click", clearR
 
 async function startAccountSync(mode,confirmedIdentity=false) {
   const config=await window.gf2API.loadConfig();
+  // 本機還沒有紀錄、已存的 HaoPlay 網址和帳號建立時選的伺服器不一致：同步會把別服的紀錄寫進這個帳號，先問清楚
+  if(!confirmedIdentity && typeof rawRecords!=="undefined" && Array.isArray(rawRecords) && rawRecords.length===0) {
+    const SERVER_REGION={"日服":"jp","韓服":"kr","台港澳服":"asia","國際服":"intl"};
+    const REGION_LABEL={jp:"日服",kr:"韓服",asia:"台港澳服",intl:"國際服（HaoPlay）"};
+    const accountKey=SERVER_REGION[typeof accountInfo!=="undefined" ? accountInfo?.server : ""]||"";
+    let urlKey="";
+    try {urlKey=new URL(config.gachaUrl).hostname.match(/^gf2-gacha-record-(jp|kr|asia|intl)\.haoplay\.com$/)?.[1]||"";} catch(_) {}
+    if(accountKey && urlKey && accountKey!==urlKey) {
+      document.getElementById("syncSettingPanel").classList.remove("hidden");
+      if(!confirm(`這個帳號建立時選的是「${REGION_LABEL[accountKey]}」，但目前登入的是「${REGION_LABEL[urlKey]}」。\n\n繼續同步會把「${REGION_LABEL[urlKey]}」的紀錄寫進這個帳號。\n\n通常應該取消，改選「${REGION_LABEL[accountKey]}」後重新登入。仍要繼續同步嗎？`)) {
+        setSyncStatus(`已取消：請在「同步設定」改選「${REGION_LABEL[accountKey]}」後重新登入。`);
+        return;
+      }
+    }
+  }
+  if(config.credentialRejected){
+    setSyncStatus("登入授權已失效，請確認伺服器後按「官方登入」重新登入。");
+    document.getElementById("syncSettingPanel").classList.remove("hidden");
+    return;
+  }
   if(!config.gachaUrl||!config.hasAccessToken){
     alert("請先完成同步設定。");
     document.getElementById("syncSettingPanel").classList.remove("hidden");
@@ -3696,6 +3745,9 @@ async function startAccountSync(mode,confirmedIdentity=false) {
     }
     if(authorizationFailed) {
       document.getElementById("syncSettingPanel").classList.remove("hidden");
+      // 授權已被伺服器作廢（例如之後又在遊戲裡登入）：主程序已把該帳號的憑證標記為失效，更新登入狀態並提示重新登入。
+      if(typeof refreshLoginRegion==="function") refreshLoginRegion().catch(()=>{});
+      if(typeof refreshLoginStatus==="function") refreshLoginStatus();
     }
     showToast(reason||detail,authorizationFailed?"error":partial?"info":"success",authorizationFailed?6500:4200);
     if(completed && ["verified-history","confirmed-user"].includes(result.verification?.status)) {
@@ -3714,6 +3766,19 @@ async function startAccountSync(mode,confirmedIdentity=false) {
       setSyncStatus(`同步完成｜新增 ${result.addedCount} 筆｜耗時 ${(result.elapsedMs / 1000).toFixed(1)} 秒`);
       document.getElementById("syncStatus").title = `${detail}\n${timingDetail}`;
       scheduleSyncProgressHide();
+    }
+    if(!partial && !identityPending && completed===9 && typeof rawRecords!=="undefined" && Array.isArray(rawRecords) && rawRecords.length===0) {
+      // 九池都成功但一筆都沒有：可能是真的新帳號，也可能是伺服器選錯（例如台港澳帳號用日服登入）。
+      // 中性提示；同一個帳號只提醒一次，不自動彈出面板。
+      const noticeKey=`gf2oneclick.emptyNotice.${result.accountId}`;
+      if(!localStorage.getItem(noticeKey)) {
+        localStorage.setItem(noticeKey,"1");
+        let viaLog=false;
+        try {const cfg=await window.gf2API.loadConfig(); viaLog=/\.sunborngame\.com$/.test(new URL(cfg.gachaUrl).hostname);} catch(_) {}
+        setSyncStatus(viaLog
+          ? "本次未查到紀錄。若已抽過，請核對 UID，並在遊戲裡打開抽卡紀錄後重新「從遊戲日誌匯入」。"
+          : "本次未查到紀錄。若已抽過，請核對伺服器、UID 和登入方式（例如台港澳帳號要選「台港澳服」再按「官方登入」）。");
+      }
     }
   } catch(error) {
     // A previous pool may have committed before an I/O error.
@@ -4493,28 +4558,35 @@ async function refreshLoginRegion() {
     }
     select.addEventListener("change", () => localStorage.setItem("gf2oneclick.region", select.value));
   }
-  // 依目前帳號已存的抽卡網址自動選服；沒有就用上次的選擇
-  let key = localStorage.getItem("gf2oneclick.region") || "jp";
-  try {
-    const config = await window.gf2API.loadConfig();
-    const host = config.gachaUrl ? new URL(config.gachaUrl).hostname : "";
-    const hit = loginRegions.find(r => new URL(r.gacha).hostname === host);
-    if (hit) key = hit.key;
-  } catch (_) {}
-  if (loginRegions.some(r => r.key === key)) select.value = key;
-  // 國服 / Sunborn 海外服帳號不能用官方登入，提示改用日誌匯入
-  const hint = document.getElementById("regionHint");
+  // 選服順序：已存的抽卡網址 > 帳號建立時選的伺服器 > 上次的選擇 > 日服
+  const SERVER_REGION = {"日服": "jp", "韓服": "kr", "台港澳服": "asia", "國際服": "intl"};
+  const accountKey = SERVER_REGION[typeof accountInfo !== "undefined" ? accountInfo?.server : ""] || "";
+  let key = accountKey || localStorage.getItem("gf2oneclick.region") || "jp";
   let host = "";
   try { const config = await window.gf2API.loadConfig(); host = config.gachaUrl ? new URL(config.gachaUrl).hostname : ""; } catch (_) {}
+  const hit = host ? loginRegions.find(r => new URL(r.gacha).hostname === host) : null;
+  // 記住目前帳號的伺服器，之後新增的帳號預設沿用
+  if (hit) { key = hit.key; localStorage.setItem("gf2oneclick.region", key); }
+  else if (accountKey) localStorage.setItem("gf2oneclick.region", accountKey);
+  if (loginRegions.some(r => r.key === key)) select.value = key;
+  const hint = document.getElementById("regionHint");
   const sunborn = host.endsWith(".sunborngame.com");
-  hint.textContent = sunborn ? "目前帳號是國服／海外服，請用下方「從遊戲日誌匯入」" : "";
-  hint.classList.toggle("hidden", !sunborn);
+  const label = k => (loginRegions.find(r => r.key === k) || {}).label || k;
+  // 帳號建立時選的服和已存的同步網址不一致：多半是之前用錯服登入，提醒使用者確認
+  const mismatch = hit && accountKey && hit.key !== accountKey;
+  hint.textContent = sunborn ? "目前帳號是國服／海外服，請用下方「從遊戲日誌匯入」"
+    : mismatch ? `這個帳號建立時選的是「${label(accountKey)}」，但目前存的是「${label(hit.key)}」的登入。如果紀錄是空的，請改選正確的伺服器後重新按「官方登入」。` : "";
+  hint.classList.toggle("hidden", !(sunborn || mismatch));
 }
 
 // 目前帳號已有紀錄、又選了不同伺服器時，先確認（避免覆蓋原本的同步設定）
 async function confirmRegionChange() {
   const config = await window.gf2API.loadConfig();
-  if (!config.gachaUrl) return true;
+  if (!config.gachaUrl) {
+    // 這個帳號第一次登入：伺服器選錯會換到別服的授權，同步出來是空的，先讓使用者確認一次。
+    const target = loginRegions.find(r => r.key === currentLoginRegion());
+    return confirm(`這個帳號將以「${target ? target.label : currentLoginRegion()}」登入。\n\n伺服器要和遊戲帳號所在的服一致，選錯的話紀錄會是空的。確定嗎？`);
+  }
   const records = await window.gf2API.loadRecords();
   if (!records.length) return true;
   const target = loginRegions.find(r => r.key === currentLoginRegion());
@@ -4532,7 +4604,9 @@ async function refreshLoginStatus() {
   try {
     const status = await window.gf2API.loginStatus();
     const text = document.getElementById("loginStatusText");
-    if (status.loggedIn) {
+    if (status.rejected) {
+      text.textContent = "登入授權已失效（伺服器不再接受，可能之後又在遊戲裡登入過）：請確認伺服器後按「官方登入」重新登入。";
+    } else if (status.loggedIn) {
       const until = status.expiresAt ? new Date(status.expiresAt).toLocaleString() : "未知";
       text.textContent = `已登入，憑證有效至 ${until}${status.persisted ? "（已加密保存在本機）" : "（只存在記憶體，關閉程式即清除）"}`;
     } else {
@@ -4566,9 +4640,9 @@ async function refreshLoginStatus() {
     } catch (error) { alert(error.message || "發送驗證碼失敗"); sendBtn.disabled = false; }
   });
   const doLogin = () => runAccountOperation(async () => {
+    if (!(await confirmRegionChange())) return;
     const code = codeInput.value;
     codeInput.value = "";
-    if (!(await confirmRegionChange())) return;
     await window.gf2API.emailLoginVerify(code, accountContext, currentLoginRegion());
     await loadRecords();
     await loadConfigToUI();

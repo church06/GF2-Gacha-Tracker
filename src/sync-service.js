@@ -68,6 +68,8 @@ function errorMessage(error,signal) {
   return error?.message || "同步失敗";
 }
 
+const AUTH_EXPIRED_MESSAGE="登入授權已失效（可能之後又在遊戲裡登入過，或伺服器選錯），請在「同步設定」確認伺服器後重新登入";
+
 function syncError(kind, message) {
   const error = new Error(message);
   error.kind = kind;
@@ -91,7 +93,7 @@ async function fetchPage({fetchImpl,url,token,poolType,next,signal,timeoutMs}) {
   }
   if (!response.ok) {
     if ([401,403].includes(response.status)) {
-      throw syncError("authorization", "同步授權已過期或無效，請至「同步設定」更新授權憑證");
+      throw syncError("authorization", AUTH_EXPIRED_MESSAGE);
     }
     if (response.status===429) {
       throw syncError("rate-limit", "服務暫時限制請求，請稍後再同步");
@@ -101,9 +103,14 @@ async function fetchPage({fetchImpl,url,token,poolType,next,signal,timeoutMs}) {
   let json;
   try {json=await response.json();}
   catch(error){throw new Error(requestSignal.aborted ? errorMessage(requestSignal.reason,signal) : "服務回應格式錯誤");}
-  if ([1,"1"].includes(json?.code)) {
-    throw syncError("authorization", "授權驗證失敗（可能已過期），請至「同步設定」更新授權憑證");
+  // HaoPlay 的紀錄服務在授權無效時回 HTTP 200 + code -1 + "token err"，不是 401/403。
+  // 只在非成功回應裡判斷訊息文字；其他 -1 原因不確定，給一般錯誤並提示可能是授權問題。
+  const serviceFailed=!json || ![0,"0"].includes(json.code);
+  const serviceMessage=serviceFailed ? String(json?.message ?? json?.msg ?? "") : "";
+  if ([1,"1"].includes(json?.code) || ([-1,"-1"].includes(json?.code) && /token\s*err/i.test(serviceMessage))) {
+    throw syncError("authorization", AUTH_EXPIRED_MESSAGE);
   }
+  if ([-1,"-1"].includes(json?.code)) throw new Error("抽卡服務回傳錯誤（Code -1），登入授權可能已失效，可試著重新登入");
   if (!json || ![0,"0"].includes(json.code)) throw new Error(`抽卡服務回傳錯誤（Code ${Number.isInteger(Number(json?.code))?Number(json.code):"unknown"}）`);
   const data=json.data;
   const list=data?.list ?? data?.record_list ?? data?.RecordList;

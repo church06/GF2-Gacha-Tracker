@@ -495,7 +495,9 @@ async function downloadDataManifest() {
 function loadConfig() {
   const account = getActiveAccount();
   const config=account?.config||{};
-  return {gachaUrl:config.gachaUrl||"",hasAccessToken:!!config.accessToken,
+  let credentialRejected=false;
+  try {credentialRejected=!!account && tokenVault.status(account.id).rejected===true;} catch(_) {}
+  return {gachaUrl:config.gachaUrl||"",hasAccessToken:!!config.accessToken,credentialRejected,
     verificationRequired:account?.syncVerificationRequired===true && account.records.length>0};
 }
 
@@ -1012,6 +1014,8 @@ ipcMain.handle("sync-account", async (event, {mode="quick",expected,confirmedIde
       if(controller.signal.aborted) return;
       const failure={poolType,message:syncService.errorMessage(error,controller.signal),kind:error.kind||"request"};
       if(["authorization","rate-limit"].includes(error.kind)) {
+        // 伺服器已不認這個授權：標記為失效，登入狀態才會提示重新登入。
+        if(error.kind==="authorization") {try {tokenVault.markRejected(account.id,accessToken);} catch(_) {}}
         result.failed.push(failure);
         result.stopReason=failure;
         controller.abort();
@@ -1117,7 +1121,10 @@ ipcMain.handle("sync-account", async (event, {mode="quick",expected,confirmedIde
         (fetched.ordered?"未找到相符的歷史紀錄":"服務回傳順序異常");
       commitPool(poolType,fetched,reason);
     });
-    return finish();
+    const finished=finish();
+    // 這個授權剛被伺服器接受：解除先前的「已失效」標記。
+    if(result.completed.length && result.stopReason?.kind!=="authorization") {try {tokenVault.markAccepted(account.id,accessToken);} catch(_) {}}
+    return finished;
   } finally {
     activeSync=null;
   }

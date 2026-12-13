@@ -161,6 +161,7 @@ class TokenVault {
     this.file = file; this.safeStorage = safeStorage;
     this.prefsFile = path.join(path.dirname(file), "login-prefs.json");   // non-secret: only the remember choice
     this.tokens = new Map();   // id -> {token, savedAt}
+    this.rejectedEntries = new WeakSet(); // vault entries the record service rejected (memory only, never serialized)
     this.remember = DEFAULT_REMEMBER; this.loaded = false;
   }
   canEncrypt() { try { return this.safeStorage.isEncryptionAvailable(); } catch (_) { return false; } }
@@ -230,7 +231,11 @@ class TokenVault {
     this.persist();
   }
   clearAll() { this.load(); this.tokens.clear(); this.persist(); }
-  status(id) { const t = this.get(id); return { loggedIn: !!t, expiresAt: t ? tokenExpiresAt(t) : null, remember: this.remember, persisted: this.persisted(), canEncrypt: this.canEncrypt() }; }
+  // 伺服器已作廢的授權（紀錄服務回 token err）：只在記憶體裡標記，登入狀態顯示「已失效」；
+  // 重新登入換到新 token 後標記自然不再適用。不刪除，避免影響既有的帳號核對流程。
+  markRejected(id, token) { const e = this.tokens.get(id); if (e && e.token === token) this.rejectedEntries.add(e); }
+  markAccepted(id, token) { const e = this.tokens.get(id); if (e && e.token === token) this.rejectedEntries.delete(e); }
+  status(id) { const t = this.get(id); const e = t ? this.tokens.get(id) : null; const rejected = !!e && this.rejectedEntries.has(e); return { loggedIn: !!t && !rejected, rejected, expiresAt: t ? tokenExpiresAt(t) : null, remember: this.remember, persisted: this.persisted(), canEncrypt: this.canEncrypt() }; }
 }
 
 // Copy of the store with every accessToken blanked, for writing to disk.

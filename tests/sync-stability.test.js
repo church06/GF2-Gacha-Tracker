@@ -57,6 +57,7 @@ const context=vm.createContext({
         if(failureKind==="http")return {ok:false,status:503};
         if(failureKind==="limit")return {ok:false,status:429};
         if(failureKind==="auth")return {ok:false,status:401};
+        if(failureKind==="tokenErr")return {ok:true,json:async()=>({code:-1,message:"token err",data:null})};
         if(failureKind==="code1")return {ok:true,json:async()=>({code:1,message:"synthetic-token"})};
         if(failureKind==="malformed")return {ok:true,json:async()=>({code:0,data:{unexpected:true}})};
         if(failureKind==="cursor")return {ok:true,json:async()=>({code:0,data:{list:[remote(0)],next:"1"}})};
@@ -238,7 +239,7 @@ try {
   assert.equal(call("load-config").verificationRequired,true);
   assert.deepEqual(plain(checkRecords()),originalRecords);
   pausePool=null;resume=null;
-  failurePool=3;failureKind="code1";
+  failurePool=3;failureKind="tokenErr";
   const expired=await sync("quick");
   assert.equal(expired.stopReason.kind,"authorization");
   assert.equal(call("load-config").verificationRequired,true);
@@ -323,7 +324,7 @@ try {
   assert.equal(limited.cancelled,false);
   failurePool=1;
   requestDelay=10;
-  for(const kind of ["code1","auth","limit"]) {
+  for(const kind of ["code1","tokenErr","auth","limit"]) {
     failureKind=kind;
     requested.length=0;
     const halted=await sync("full");
